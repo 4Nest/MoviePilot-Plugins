@@ -27,8 +27,9 @@ def test_plugin_frontend_antigravity_design_and_icon_contract() -> None:
     seed_cfg = (REPO_ROOT / "frontend/seedcleaner/src/components/Config.vue").read_text(encoding="utf-8")
     mv_app = (REPO_ROOT / "frontend/mediavaultbridge/src/components/AppPage.vue").read_text(encoding="utf-8")
     mv_cfg = (REPO_ROOT / "frontend/mediavaultbridge/src/components/Config.vue").read_text(encoding="utf-8")
+    mv_dir = (REPO_ROOT / "frontend/mediavaultbridge/src/components/MvDirPickerDialog.vue").read_text(encoding="utf-8")
 
-    all_vue_sources = [emby_app, emby_cfg, seed_app, seed_dry, seed_cfg, mv_app, mv_cfg]
+    all_vue_sources = [emby_app, emby_cfg, seed_app, seed_dry, seed_cfg, mv_app, mv_cfg, mv_dir]
 
     # 1. 零重阴影、常规按钮不再使用 rounded="pill"、分段胶囊不再使用高饱和主色实心底
     for src in all_vue_sources:
@@ -109,7 +110,7 @@ def test_plugin_manifest_and_runtime_hygiene() -> None:
     expected = {
         "EmbyUserManager": (EmbyUserManager, "1.3.0"),
         "SeedCleaner": (SeedCleaner, "1.1.3"),
-        "MediaVaultBridge": (MediaVaultBridge, "1.2.0"),
+        "MediaVaultBridge": (MediaVaultBridge, "1.3.0"),
     }
     for pid, (cls, ver) in expected.items():
         assert cls.__name__ == pid
@@ -132,6 +133,6 @@ def test_plugin_manifest_and_runtime_hygiene() -> None:
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "v1.3.0" in readme_text
     assert "v1.1.3" in readme_text
-    assert "v1.2.0" in readme_text
+    assert "MediaVault 联动管家" in readme_text
     assert "bilibilinotify" not in readme_text.lower()
     assert "mediacovergenerator" not in readme_text.lower()

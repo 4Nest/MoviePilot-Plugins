@@ -37,14 +37,15 @@
   },
   "MediaVaultBridge": {
     "name": "MediaVault 联动管家",
-    "description": "联动 MediaVault (Muvyo)：115 上传失败自动/手动重试、入库触发增量 STRM 与刮削、删片联动清理、Emby 后处理、115 分享链转存与运维面板。",
+    "description": "联动 MediaVault (Muvyo)：原生整理历史 STRM/云盘路径透传、115 上传队列与风控熔断保护、STRM 实时进度与体检清理闭环、可视化目录选配、Emby 后处理与分享转存。",
     "labels": "网盘,STRM,115,联动",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "icon": "cloud.png",
     "author": "4Nest",
     "level": 1,
     "release": true,
     "history": {
+      "v1.3.0": "全面对齐 MoviePilot Neo 视觉规范并新增可视化 115/本地目录选择器与移动端适配；打通原生「整理历史」[STRM]/[云盘] 路径展示、115 上传实时队列（跳过延迟/取消）与 CloudGuard 风控熔断联动、STRM 实时任务进度与失效清理/播放健康重建闭环、Emby 停止与失败明细查看及一键从 MediaVault 导入映射规则；加固入库防重策略（默认关闭冗余 trigger-sync、自动跳过实时监控规则并按命中规则索引精确同步、拦截「源文件不存在」无效重试）。",
       "v1.2.0": "重构快捷运维触发区：自动发现 MediaVault 监控路径对并支持自定义常用路径对一键切换与持久化，目录级与全局/Emby 运维分区展示。",
       "v1.1.0": "支持重试前自动清理 MediaVault /opt/config/offline115-attempts/*.json 尝试锁文件并强制重传；新增清锁重传按钮与独立配置弹窗标题栏。",
       "v1.0.0": "初始版本：115 上传失败自动巡检与智能重试（含防重复上传保护）、入库防抖联动 STRM/刮削/Emby 后处理、删片清理扫描、115 分享链直连转存与联邦运维面板。"

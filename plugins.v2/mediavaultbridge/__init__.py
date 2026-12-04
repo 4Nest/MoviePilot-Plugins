@@ -5,6 +5,7 @@ import copy
 import threading
 import time
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.triggers.cron import CronTrigger
@@ -23,7 +24,11 @@ from app.plugins.mediavaultbridge.engine import (
     classify_failed_event,
     evaluate_retry_candidates,
     extract_115_share_urls,
+    extract_cloud_guard_risk,
+    extract_monitor_mapping_rules,
     map_mp_path_to_mv,
+    resolve_transfer_file_paths,
+    select_monitor_sync_rule_indices,
 )
 from app.schemas.types import EventType, NotificationType
 
@@ -59,12 +64,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "clear_attempts_before_retry": True,
         "attempts_dir": "/opt/config/offline115-attempts",
         "skip_keywords_regex": DEFAULT_SKIP_RETRY_KEYWORDS,
+        "pause_on_cloud_guard": True,
         "notify_on_retry": True,
         "notify_on_manual_required": True,
     },
+    "history_bridge": {
+        "enabled": True,
+        "query_mv_fallback": True,
+    },
     "transfer_hooks": {
         "enabled": True,
-        "trigger_monitor_sync": True,
+        "trigger_monitor_sync": False,
         "trigger_strm_generate": False,
         "strm_overwrite": False,
         "trigger_scrape": False,
@@ -126,11 +136,11 @@ class MediaVaultBridge(_PluginBase):
 
     plugin_name = "MediaVault 联动管家"
     plugin_desc = (
-        "联动 MediaVault (Muvyo)：115 上传失败自动/手动重试、入库触发增量 STRM 与刮削、"
-        "删片联动清理、Emby 后处理、115 分享链转存与运维面板。"
+        "联动 MediaVault (Muvyo)：整理历史 STRM/云盘路径透传、115 上传队列与风控熔断保护、"
+        "STRM 实时进度与体检清理闭环、入库联动、Emby 后处理与分享转存。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.2.0"
+    plugin_version = "1.3.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,联动"
@@ -147,6 +157,9 @@ class MediaVaultBridge(_PluginBase):
         self._retry_lock = threading.Lock()
         self._debounce_timer: Optional[threading.Timer] = None
         self._pending_paths: List[str] = []
+        self._mv_monitor_config_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
+        self._mv_rules_cache: Tuple[float, List[PathMappingRule]] = (0.0, [])
+        self._strm_lookup_cache: Dict[str, Tuple[float, Optional[Dict[str, str]]]] = {}
 
     def init_plugin(self, config: dict = None) -> None:
         """合并并规范化插件配置，重建运行状态。"""
@@ -154,13 +167,23 @@ class MediaVaultBridge(_PluginBase):
         merged = self._merge_config(config)
         self._config = merged
         self._enabled = bool(merged.get("enabled", False))
+        self._mv_monitor_config_cache = (0.0, {})
+        self._mv_rules_cache = (0.0, [])
+        self._strm_lookup_cache.clear()
 
     def _merge_config(self, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """将外部配置与默认配置深度合并并清洗字段类型。"""
         merged = copy.deepcopy(DEFAULT_CONFIG)
         if isinstance(config, dict):
             for key, value in config.items():
-                if key in ("upload_retry", "transfer_hooks", "delete_hooks", "emby_hooks", "share_transfer"):
+                if key in (
+                    "upload_retry",
+                    "history_bridge",
+                    "transfer_hooks",
+                    "delete_hooks",
+                    "emby_hooks",
+                    "share_transfer",
+                ):
                     if isinstance(value, dict):
                         merged[key].update(value)
                 else:
@@ -219,8 +242,13 @@ class MediaVaultBridge(_PluginBase):
             or "/opt/config/offline115-attempts"
         )
         ur["skip_keywords_regex"] = str(ur.get("skip_keywords_regex") or "").strip()
+        ur["pause_on_cloud_guard"] = bool(ur.get("pause_on_cloud_guard", True))
         ur["notify_on_retry"] = bool(ur.get("notify_on_retry", True))
         ur["notify_on_manual_required"] = bool(ur.get("notify_on_manual_required", True))
+
+        hb = merged["history_bridge"]
+        hb["enabled"] = bool(hb.get("enabled", True))
+        hb["query_mv_fallback"] = bool(hb.get("query_mv_fallback", True))
         return merged
 
     def _build_client(
@@ -393,6 +421,49 @@ class MediaVaultBridge(_PluginBase):
 
         try:
             ur = self._config.get("upload_retry") or {}
+            # 巡检前检查 CloudGuard 风控/限流熔断状态，命中时暂停盲目重试并告警
+            if ur.get("pause_on_cloud_guard", True):
+                try:
+                    guard_data = client.cloud_guard_overview()
+                    risk_info = extract_cloud_guard_risk(guard_data)
+                    if risk_info["at_risk"]:
+                        reason_text = "；".join(risk_info["reasons"]) or (
+                            f"暂停驱动 {risk_info['paused_drives']} / 风控驱动 {risk_info['risk_drives']}"
+                        )
+                        if not self.get_data("cloud_guard_alerted"):
+                            self.save_data("cloud_guard_alerted", True)
+                            self._append_log(
+                                "cloud_guard",
+                                "warning",
+                                "检测到 115 CloudGuard 风控/熔断，已暂停自动重试",
+                                reason_text,
+                            )
+                            self._send_notice(
+                                "MediaVault 115 风控熔断告警",
+                                f"CloudGuard 检测到异常状态，已自动暂停 115 上传失败重试：\n{reason_text}",
+                            )
+                        return {
+                            "success": True,
+                            "paused_by_cloud_guard": True,
+                            "message": f"CloudGuard 风控熔断中，已暂停自动重试（{reason_text}）",
+                            "total_failed": 0,
+                            "retried_count": 0,
+                            "retried_ids": [],
+                            "manual_confirm_count": 0,
+                            "cooldown_count": 0,
+                            "exhausted_count": 0,
+                        }
+                    if self.get_data("cloud_guard_alerted"):
+                        self.save_data("cloud_guard_alerted", False)
+                        self._append_log(
+                            "cloud_guard",
+                            "success",
+                            "115 CloudGuard 风控状态已恢复正常",
+                            "自动重试巡检已恢复",
+                        )
+                except Exception as guard_err:
+                    logger.debug(f"[MediaVaultBridge] 读取 CloudGuard 概览跳过: {guard_err}")
+
             res = client.monitor_events(status="failed", page=1, page_size=100)
             items = res.get("items") if isinstance(res, dict) else []
             if not isinstance(items, list):
@@ -532,11 +603,28 @@ class MediaVaultBridge(_PluginBase):
 
         if th.get("enabled"):
             if th.get("trigger_monitor_sync"):
-                try:
-                    client.trigger_monitor_sync(rule_idx=-1, full=False)
-                    actions_done.append("触发监控增量同步")
-                except Exception as err:
-                    errors.append(f"监控同步失败: {err}")
+                monitor_cfg = self._get_cached_monitor_config(client=client)
+                if not monitor_cfg or not isinstance(monitor_cfg.get("rules"), list):
+                    actions_done.append("监控配置不可用，已跳过触发同步")
+                else:
+                    sync_plan = select_monitor_sync_rule_indices(
+                        paths=paths,
+                        monitor_config=monitor_cfg,
+                        skip_realtime=True,
+                    )
+                    for idx in sync_plan["rule_indices"]:
+                        try:
+                            client.trigger_monitor_sync(rule_idx=idx, full=False)
+                            actions_done.append(f"触发监控增量同步(规则#{idx})")
+                        except Exception as err:
+                            errors.append(f"监控同步失败(规则#{idx}): {err}")
+                    if sync_plan["skipped_realtime"]:
+                        skipped_dirs = "、".join(
+                            item["source_dir"] for item in sync_plan["skipped_realtime"]
+                        )
+                        actions_done.append(f"跳过实时监控目录({skipped_dirs})")
+                    elif not sync_plan["rule_indices"]:
+                        actions_done.append("未命中非实时监控规则，已跳过同步")
 
             mapped_dirs: List[Dict[str, str]] = []
             seen_dirs = set()
@@ -605,7 +693,23 @@ class MediaVaultBridge(_PluginBase):
             return
         th = self._config.get("transfer_hooks") or {}
         eh = self._config.get("emby_hooks") or {}
-        if not th.get("enabled") and not eh.get("enabled"):
+        has_transfer_action = bool(
+            th.get("enabled")
+            and (
+                th.get("trigger_monitor_sync")
+                or th.get("trigger_strm_generate")
+                or th.get("trigger_scrape")
+            )
+        )
+        has_emby_action = bool(
+            eh.get("enabled")
+            and (
+                eh.get("run_mediainfo")
+                or eh.get("run_thumbnail")
+                or eh.get("run_intro_skip")
+            )
+        )
+        if not has_transfer_action and not has_emby_action:
             return
         dest_path = _extract_transfer_dest_path(event.event_data)
         self._schedule_transfer_flush(dest_path or "(unknown)")
@@ -717,6 +821,157 @@ class MediaVaultBridge(_PluginBase):
             "\n".join(results),
         )
 
+    # ── 原生整理历史 STRM / 云盘路径桥接 ───────────────────────────────────────
+
+    def _get_cached_monitor_config(
+        self,
+        client: Optional[MediaVaultClient] = None,
+        ttl_seconds: float = 300.0,
+    ) -> Dict[str, Any]:
+        """带短缓存读取 MediaVault /monitor/config，供规则映射与防重同步共用。"""
+        now_ts = time.time()
+        cached_ts, cached_cfg = self._mv_monitor_config_cache
+        if cached_ts > 0 and (now_ts - cached_ts) <= ttl_seconds and isinstance(cached_cfg, dict):
+            return cached_cfg
+
+        cli = client or self._build_client()
+        if not cli.is_configured():
+            self._mv_monitor_config_cache = (now_ts, {})
+            return {}
+        try:
+            mc = cli.monitor_config()
+            if isinstance(mc, dict):
+                self._mv_monitor_config_cache = (now_ts, mc)
+                return mc
+        except Exception as err:
+            logger.debug(f"[MediaVaultBridge] 拉取 MediaVault 监控配置失败: {err}")
+        self._mv_monitor_config_cache = (now_ts, {})
+        return {}
+
+    def _effective_mapping_rules(self, allow_remote: bool = True) -> List[PathMappingRule]:
+        """合并本地配置的路径映射与缓存的 MediaVault 监控规则。"""
+        local_rules = self._mapping_rules()
+        if not allow_remote:
+            return local_rules
+
+        now_ts = time.time()
+        cached_ts, cached_rules = self._mv_rules_cache
+        if cached_ts <= 0 or (now_ts - cached_ts) > 300:
+            mc = self._get_cached_monitor_config()
+            cached_rules = extract_monitor_mapping_rules(
+                mc,
+                default_storage=str(self._config.get("default_storage") or "115-default"),
+            )
+            self._mv_rules_cache = (now_ts, cached_rules)
+
+        if not cached_rules:
+            return local_rules
+
+        # 用户显式配置优先，但若同 mp_prefix 缺少 mv_strm_prefix / mv_cloud_prefix 则用 MediaVault 规则补齐
+        remote_by_prefix = {r.mp_prefix: r for r in cached_rules if r.enabled and r.mp_prefix}
+        existing_prefixes: set = set()
+        merged: List[PathMappingRule] = []
+        for rule in local_rules:
+            if rule.enabled and rule.mp_prefix:
+                existing_prefixes.add(rule.mp_prefix)
+                remote = remote_by_prefix.get(rule.mp_prefix)
+                if remote and (not rule.mv_strm_prefix or not rule.mv_cloud_prefix):
+                    merged.append(
+                        PathMappingRule(
+                            mp_prefix=rule.mp_prefix,
+                            mv_cloud_prefix=rule.mv_cloud_prefix or remote.mv_cloud_prefix,
+                            mv_strm_prefix=rule.mv_strm_prefix or remote.mv_strm_prefix,
+                            storage=rule.storage or remote.storage,
+                            enabled=rule.enabled,
+                        )
+                    )
+                    continue
+            merged.append(rule)
+        for rule in cached_rules:
+            if rule.mp_prefix not in existing_prefixes:
+                merged.append(rule)
+        return merged
+
+    def resolve_transfer_strm_paths(self, items: List[Dict[str, Any]]) -> Dict[Any, Dict[str, str]]:
+        """
+        为 MoviePilot 原生「整理历史」批量反查每条记录对应的 MediaVault .strm 与 115 云盘路径。
+
+        优先使用路径映射规则做微秒级本地换算；未命中项在开启兜底且客户端可用时按文件名短缓存检索
+        MediaVault /strm/records，并限制单次兜底条数与耗时预算以防拖慢列表翻页。
+        """
+        hb = self._config.get("history_bridge") or {}
+        if not self._enabled or not hb.get("enabled", True) or not items:
+            return {}
+
+        rules = self._effective_mapping_rules(allow_remote=True)
+        resolved: Dict[Any, Dict[str, str]] = {}
+        unresolved: List[Tuple[Any, str]] = []
+
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            dest = str(item.get("dest") or "").strip()
+            if not dest:
+                continue
+            item_key = item.get("id") if item.get("id") is not None else dest
+            mapped = resolve_transfer_file_paths(dest, rules)
+            if mapped and (mapped.get("strm_path") or mapped.get("cloud_path")):
+                resolved[item_key] = {
+                    "strm_path": mapped.get("strm_path") or "",
+                    "cloud_path": mapped.get("cloud_path") or "",
+                }
+            else:
+                unresolved.append((item_key, dest))
+
+        if not unresolved or not hb.get("query_mv_fallback", True):
+            return resolved
+
+        client = self._build_client()
+        if not client.is_configured():
+            return resolved
+
+        now_ts = time.time()
+        deadline = now_ts + 3.0
+        remote_queries = 0
+        for item_key, dest in unresolved:
+            stem = PurePosixPath(dest.replace("\\", "/")).stem.strip()
+            if not stem or len(stem) < 3:
+                continue
+            cached = self._strm_lookup_cache.get(stem)
+            if cached and (now_ts - cached[0]) < 300:
+                if cached[1]:
+                    resolved[item_key] = dict(cached[1])
+                continue
+            if remote_queries >= 8 or time.time() >= deadline:
+                break
+            remote_queries += 1
+            try:
+                resp = client.strm_records(keyword=stem, page=1, page_size=5)
+                rec_items = resp.get("items") if isinstance(resp, dict) else []
+                matched_entry: Optional[Dict[str, str]] = None
+                if isinstance(rec_items, list):
+                    dest_name_lower = PurePosixPath(dest.replace("\\", "/")).name.lower()
+                    for rec in rec_items:
+                        if not isinstance(rec, dict):
+                            continue
+                        src_path = str(rec.get("source_path") or "").strip()
+                        strm_path = str(rec.get("strm_path") or "").strip()
+                        src_name = PurePosixPath(src_path).name.lower() if src_path else ""
+                        strm_stem = PurePosixPath(strm_path).stem.lower() if strm_path else ""
+                        if src_name == dest_name_lower or strm_stem == stem.lower():
+                            matched_entry = {"strm_path": strm_path, "cloud_path": src_path}
+                            break
+                if len(self._strm_lookup_cache) > 500:
+                    self._strm_lookup_cache.clear()
+                self._strm_lookup_cache[stem] = (now_ts, matched_entry)
+                if matched_entry:
+                    resolved[item_key] = dict(matched_entry)
+            except Exception as err:
+                logger.debug(f"[MediaVaultBridge] 兜底检索 STRM 记录失败({stem}): {err}")
+                break
+
+        return resolved
+
     # ── 插件 REST API（供联邦前端调用） ────────────────────────────────────────
 
     def get_api(self) -> List[Dict[str, Any]]:
@@ -751,6 +1006,34 @@ class MediaVaultBridge(_PluginBase):
                 "summary": "测试 MediaVault 连通性",
             },
             {
+                "path": "/browse",
+                "endpoint": self.api_browse_dir,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "浏览 MediaVault 云盘或本地目录",
+            },
+            {
+                "path": "/monitor/import-mappings",
+                "endpoint": self.api_import_mappings,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "从 MediaVault 监控规则导入路径映射",
+            },
+            {
+                "path": "/queue",
+                "endpoint": self.api_get_queue,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取 115 监控实时上传队列与风控状态",
+            },
+            {
+                "path": "/queue/action",
+                "endpoint": self.api_queue_action,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "操作实时队列（跳过延迟/取消/清空）",
+            },
+            {
                 "path": "/failed-uploads",
                 "endpoint": self.api_failed_uploads,
                 "methods": ["GET"],
@@ -763,6 +1046,41 @@ class MediaVaultBridge(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "重试单个/批量 115 上传失败任务",
+            },
+            {
+                "path": "/strm/health",
+                "endpoint": self.api_strm_health,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取 STRM 清理扫描结果、播放健康异常与审计问题",
+            },
+            {
+                "path": "/strm/cleanup/execute",
+                "endpoint": self.api_strm_cleanup_execute,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "执行用户确认的失效 STRM 清理",
+            },
+            {
+                "path": "/strm/play-health/action",
+                "endpoint": self.api_strm_play_health_action,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "重建或标记 STRM 播放健康异常条目",
+            },
+            {
+                "path": "/strm/audit/resolve",
+                "endpoint": self.api_strm_audit_resolve,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "标记 STRM 审计问题已解决",
+            },
+            {
+                "path": "/emby/failures",
+                "endpoint": self.api_emby_failures,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询 Emby 增强任务失败明细",
             },
             {
                 "path": "/actions/trigger",
@@ -865,9 +1183,15 @@ class MediaVaultBridge(_PluginBase):
         errors: List[str] = []
         health: Dict[str, Any] = {}
         today_upload: Dict[str, Any] = {}
+        monitor_status: Dict[str, Any] = {}
         strm_stats: Dict[str, Any] = {}
         strm_gen_status: Dict[str, Any] = {}
+        cleanup_scan_status: Dict[str, Any] = {}
         drives: List[Dict[str, Any]] = []
+        drives_summary: Dict[str, Any] = {}
+        cloud_guard: Dict[str, Any] = {}
+        play_health: Dict[str, Any] = {}
+        audit_issues: Dict[str, Any] = {}
         emby_mediainfo: Dict[str, Any] = {}
         emby_thumbnail: Dict[str, Any] = {}
         emby_intro_skip: Dict[str, Any] = {}
@@ -885,10 +1209,17 @@ class MediaVaultBridge(_PluginBase):
         connected = bool(health.get("status") == "ok" or health.get("version"))
         if connected:
             today_upload = _safe("今日上传", client.today_upload)
+            monitor_status = _safe("监控状态", client.monitor_status)
             strm_stats = _safe("STRM统计", client.strm_stats)
             strm_gen_status = _safe("STRM状态", client.strm_generate_status)
+            cleanup_scan_status = _safe("清理扫描状态", client.strm_cleanup_scan_status)
             cd = _safe("云盘实例", client.cloud_drives)
-            drives = cd.get("instances") if isinstance(cd, dict) else []
+            if isinstance(cd, dict):
+                drives = cd.get("instances") if isinstance(cd.get("instances"), list) else []
+                drives_summary = cd.get("summary") if isinstance(cd.get("summary"), dict) else {}
+            cloud_guard = _safe("CloudGuard风控", client.cloud_guard_overview)
+            play_health = _safe("播放健康", lambda: client.strm_play_health(days=7))
+            audit_issues = _safe("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True))
             emby_mediainfo = _safe("Emby MediaInfo", client.emby_mediainfo_status)
             emby_thumbnail = _safe("Emby 缩略图", client.emby_thumbnail_status)
             emby_intro_skip = _safe("Emby 片头检测", client.emby_intro_skip_status)
@@ -925,6 +1256,8 @@ class MediaVaultBridge(_PluginBase):
                     }
                 )
 
+        guard_risk = extract_cloud_guard_risk(cloud_guard)
+        audit_list = audit_issues.get("issues") if isinstance(audit_issues, dict) else []
         return schemas.Response(
             success=True,
             data={
@@ -933,13 +1266,29 @@ class MediaVaultBridge(_PluginBase):
                 "errors": errors,
                 "health": health,
                 "today_upload": today_upload,
+                "monitor_status": monitor_status,
                 "strm_stats": strm_stats,
                 "strm_gen_status": strm_gen_status,
+                "cleanup_scan_status": cleanup_scan_status,
                 "drives": drives or [],
+                "drives_summary": drives_summary,
+                "cloud_guard": {
+                    **(cloud_guard if isinstance(cloud_guard, dict) else {}),
+                    "risk": guard_risk,
+                },
+                "play_health_summary": {
+                    "total": int(play_health.get("total") or 0) if isinstance(play_health, dict) else 0,
+                    "total_failures": int(play_health.get("total_failures") or 0) if isinstance(play_health, dict) else 0,
+                    "reasons": play_health.get("reasons") if isinstance(play_health, dict) else [],
+                },
+                "audit_unresolved_count": len(audit_list) if isinstance(audit_list, list) else 0,
                 "emby": {
                     "mediainfo": emby_mediainfo.get("stats") if isinstance(emby_mediainfo, dict) else {},
+                    "mediainfo_job": emby_mediainfo.get("job") if isinstance(emby_mediainfo, dict) else {},
                     "thumbnail": emby_thumbnail.get("stats") if isinstance(emby_thumbnail, dict) else {},
+                    "thumbnail_job": emby_thumbnail.get("job") if isinstance(emby_thumbnail, dict) else {},
                     "intro_skip": emby_intro_skip.get("stats") if isinstance(emby_intro_skip, dict) else {},
+                    "intro_skip_job": emby_intro_skip.get("job") if isinstance(emby_intro_skip, dict) else {},
                 },
                 "orphan_status": orphan_status,
                 "suggested_path_pairs": suggested_path_pairs,
@@ -1123,12 +1472,18 @@ class MediaVaultBridge(_PluginBase):
             elif action == "emby_mediainfo_retry":
                 res = client.emby_mediainfo_retry()
                 label = "Emby MediaInfo 失败重试"
+            elif action == "emby_mediainfo_stop":
+                res = client.emby_mediainfo_stop()
+                label = "停止 Emby MediaInfo 提取"
             elif action == "emby_thumbnail":
                 res = client.emby_thumbnail_run(scope=str(payload.get("scope") or "missing"))
                 label = "Emby 缩略图生成"
             elif action == "emby_thumbnail_retry":
                 res = client.emby_thumbnail_retry()
                 label = "Emby 缩略图失败重试"
+            elif action == "emby_thumbnail_stop":
+                res = client.emby_thumbnail_stop()
+                label = "停止 Emby 缩略图生成"
             elif action == "clear_115_attempts":
                 ur = self._config.get("upload_retry") or {}
                 attempts_dir = str(
@@ -1139,6 +1494,12 @@ class MediaVaultBridge(_PluginBase):
             elif action == "emby_intro_skip":
                 res = client.emby_intro_skip_detect(server_slug=emby_slug, only_missing=True)
                 label = "Emby 片头片尾检测"
+            elif action == "emby_intro_skip_cancel":
+                res = client.emby_intro_skip_cancel()
+                label = "取消 Emby 片头片尾检测"
+            elif action == "strm_audit_scan":
+                res = client.strm_audit_scan()
+                label = "STRM 健康审计扫描"
             else:
                 return schemas.Response(success=False, message=f"未知操作类型: {action}")
 
@@ -1211,6 +1572,273 @@ class MediaVaultBridge(_PluginBase):
         try:
             data = client.share_records(page=page, page_size=page_size)
             return schemas.Response(success=True, data=data)
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_browse_dir(
+        self,
+        mode: str = "cloud",
+        path: str = "/",
+        storage: str = "",
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """统一代理浏览 MediaVault 云盘目录或容器内本地目录。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        target_path = str(path or "/").strip() or "/"
+        target_storage = str(storage or self._config.get("default_storage") or "115-default").strip()
+        try:
+            if mode == "local":
+                raw_items = client.browse_local(target_path)
+                dirs = [
+                    {
+                        "name": str(it.get("name") or ""),
+                        "path": str(it.get("path") or ""),
+                        "is_dir": bool(it.get("is_dir")),
+                    }
+                    for it in raw_items
+                    if isinstance(it, dict) and it.get("is_dir")
+                ]
+                dirs.sort(key=lambda x: x["name"].lower())
+                return schemas.Response(
+                    success=True,
+                    data={"mode": "local", "current_path": target_path, "items": dirs},
+                )
+
+            resp = client.browse_cloud(path=target_path, storage=target_storage, limit=200)
+            raw_items = resp.get("items") if isinstance(resp, dict) else []
+            if not isinstance(raw_items, list):
+                raw_items = []
+            dirs = [
+                {
+                    "name": str(it.get("name") or it.get("file_name") or ""),
+                    "path": str(it.get("path") or ""),
+                    "is_dir": bool(it.get("is_dir")),
+                }
+                for it in raw_items
+                if isinstance(it, dict) and it.get("is_dir")
+            ]
+            dirs.sort(key=lambda x: x["name"].lower())
+            return schemas.Response(
+                success=True,
+                data={
+                    "mode": "cloud",
+                    "storage": target_storage,
+                    "current_path": str(resp.get("current_path") or target_path) if isinstance(resp, dict) else target_path,
+                    "items": dirs,
+                },
+            )
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_import_mappings(
+        self,
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """从 MediaVault 启用的目录监控规则提取路径映射建议。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        try:
+            mc = client.monitor_config()
+            rules = extract_monitor_mapping_rules(
+                mc,
+                default_storage=str(self._config.get("default_storage") or "115-default"),
+            )
+            return schemas.Response(
+                success=True,
+                message=f"已从 MediaVault 读取 {len(rules)} 条启用规则",
+                data=[r.to_dict() for r in rules],
+            )
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_get_queue(
+        self,
+        limit: int = 100,
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """查询 MediaVault 实时上传排队队列、正在上传任务与 CloudGuard 状态。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        try:
+            queue = client.monitor_queue(limit=limit)
+            status = client.monitor_status()
+            guard = {}
+            try:
+                guard = client.cloud_guard_overview()
+            except Exception:
+                guard = {}
+            return schemas.Response(
+                success=True,
+                data={
+                    "items": queue.get("items") if isinstance(queue, dict) else [],
+                    "queued": int(queue.get("queued") or 0) if isinstance(queue, dict) else 0,
+                    "processing": int(queue.get("processing") or 0) if isinstance(queue, dict) else 0,
+                    "monitor_status": status if isinstance(status, dict) else {},
+                    "cloud_guard": {
+                        **(guard if isinstance(guard, dict) else {}),
+                        "risk": extract_cloud_guard_risk(guard),
+                    },
+                },
+            )
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_queue_action(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """执行实时监控队列动作：跳过延迟、取消单条或清空队列。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        action = str(payload.get("action") or "").strip()
+        try:
+            if action == "skip_delay":
+                file_path = str(payload.get("file_path") or "").strip()
+                if not file_path:
+                    return schemas.Response(success=False, message="缺少 file_path 参数")
+                res = client.monitor_skip_delay(file_path=file_path)
+                self._append_log("queue_action", "success", "跳过延迟立即上传", file_path)
+                return schemas.Response(success=True, message="已跳过等待延迟，立即排队上传", data=res)
+            if action == "cancel":
+                item_id = payload.get("id")
+                if item_id is None:
+                    return schemas.Response(success=False, message="缺少任务 id")
+                res = client.monitor_cancel_queue_item(item_id=item_id, source=str(payload.get("source") or ""))
+                self._append_log("queue_action", "success", f"取消监控排队项 #{item_id}", "")
+                return schemas.Response(success=True, message="已取消该排队任务", data=res)
+            if action == "clear":
+                res = client.monitor_clear_queue()
+                self._append_log("queue_action", "warning", "清空目录监控排队队列", "")
+                return schemas.Response(success=True, message="已清空监控等待队列", data=res)
+            return schemas.Response(success=False, message=f"未知队列操作: {action}")
+        except Exception as err:
+            self._append_log("queue_action", "error", f"队列操作失败({action})", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    def api_strm_health(
+        self,
+        days: int = 7,
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """聚合 STRM 失效清理扫描结果、播放健康异常明细与审计问题列表。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        errors: List[str] = []
+
+        def _safe(label: str, fn):
+            try:
+                return fn()
+            except Exception as err:
+                errors.append(f"{label}: {err}")
+                return {}
+
+        cleanup = _safe("清理扫描状态", client.strm_cleanup_scan_status)
+        play_health = _safe("播放健康", lambda: client.strm_play_health(days=days))
+        audit = _safe("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True))
+        gen_status = _safe("STRM生成状态", client.strm_generate_status)
+
+        return schemas.Response(
+            success=True,
+            data={
+                "errors": errors,
+                "cleanup": cleanup if isinstance(cleanup, dict) else {},
+                "play_health": play_health if isinstance(play_health, dict) else {},
+                "audit_issues": (audit.get("issues") if isinstance(audit, dict) else []) or [],
+                "strm_gen_status": gen_status if isinstance(gen_status, dict) else {},
+            },
+        )
+
+    def api_strm_cleanup_execute(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """执行用户复核勾选的失效 STRM 清理。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return schemas.Response(success=False, message="请至少勾选一条待清理的失效 STRM")
+        try:
+            res = client.strm_cleanup_execute(items=items)
+            self._append_log("strm_cleanup", "success", f"执行失效 STRM 清理（{len(items)} 项）", str(res)[:300])
+            return schemas.Response(success=True, message=f"已提交清理 {len(items)} 项失效 STRM", data=res)
+        except Exception as err:
+            self._append_log("strm_cleanup", "error", "执行失效 STRM 清理失败", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    def api_strm_play_health_action(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """对播放健康异常条目执行重建 STRM 或标记已处理/忽略。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        keys = payload.get("keys")
+        action = str(payload.get("action") or "regenerate").strip()
+        if not isinstance(keys, list) or not keys:
+            return schemas.Response(success=False, message="请至少选择一条异常条目")
+        clean_keys = [str(k) for k in keys if k]
+        try:
+            if action == "regenerate":
+                res = client.strm_play_health_regenerate(keys=clean_keys)
+                self._append_log("strm_health", "success", f"重建 {len(clean_keys)} 项异常 STRM", str(res)[:300])
+                return schemas.Response(success=True, message=f"已触发重建 {len(clean_keys)} 项 STRM", data=res)
+            if action in ("handle", "ignore", "reopen"):
+                res = client.strm_play_health_set_state(keys=clean_keys, action=action)
+                label_map = {"handle": "已处理", "ignore": "忽略", "reopen": "重新打开"}
+                self._append_log("strm_health", "success", f"将 {len(clean_keys)} 项异常标记为{label_map[action]}", "")
+                return schemas.Response(success=True, message=f"已标记 {len(clean_keys)} 项为{label_map[action]}", data=res)
+            return schemas.Response(success=False, message=f"未知操作: {action}")
+        except Exception as err:
+            self._append_log("strm_health", "error", f"STRM 异常处置失败({action})", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    def api_strm_audit_resolve(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """将 STRM 审计问题标记为已解决。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        issue_id = str(payload.get("id") or "").strip()
+        if not issue_id:
+            return schemas.Response(success=False, message="缺少问题 ID")
+        try:
+            res = client.strm_audit_resolve(issue_id=issue_id)
+            self._append_log("strm_audit", "success", f"标记 STRM 审计问题 {issue_id} 已解决", "")
+            return schemas.Response(success=True, message="已标记为已解决", data=res)
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_emby_failures(
+        self,
+        kind: str = "mediainfo",
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """查询 Emby MediaInfo 或缩略图失败明细列表。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        try:
+            if kind == "thumbnail":
+                data = client.emby_thumbnail_failures()
+            else:
+                data = client.emby_mediainfo_failures()
+            items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            return schemas.Response(success=True, data={"kind": kind, "items": items or []})
         except Exception as err:
             return schemas.Response(success=False, message=str(err))
 

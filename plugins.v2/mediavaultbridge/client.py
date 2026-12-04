@@ -132,6 +132,49 @@ class MediaVaultClient:
         """获取目录监控规则配置（用于自动发现常用云盘/STRM 路径对）。"""
         return self.request("GET", "/monitor/config") or {}
 
+    def monitor_queue(self, limit: int = 100) -> Dict[str, Any]:
+        """查询目录监控实时排队队列。"""
+        return self.request("GET", "/monitor/queue", params={"limit": limit}) or {}
+
+    def monitor_skip_delay(self, file_path: str) -> Any:
+        """跳过指定排队文件的等待延迟，立即触发上传处理。"""
+        return self.request("POST", "/monitor/skip-delay", payload={"file_path": file_path})
+
+    def monitor_cancel_queue_item(self, item_id: Any, source: str = "") -> Any:
+        """取消单条监控排队任务。"""
+        payload: Dict[str, Any] = {"id": item_id}
+        if source:
+            payload["source"] = source
+        return self.request("POST", "/monitor/queue/cancel", payload=payload)
+
+    def monitor_clear_queue(self) -> Any:
+        """清空目录监控待处理队列。"""
+        return self.request("POST", "/monitor/queue/clear")
+
+    def cloud_guard_overview(self) -> Dict[str, Any]:
+        """获取 CloudGuard 115 风控护盾与云盘健康总览。"""
+        return self.request("GET", "/cloud-guard/overview") or {}
+
+    def cloud_guard_events(self, limit: int = 30) -> Any:
+        """获取 CloudGuard 最近风控/限流事件。"""
+        return self.request("GET", "/cloud-guard/events", params={"limit": limit})
+
+    def browse_cloud(
+        self,
+        path: str = "/",
+        storage: str = "115-default",
+        limit: int = 200,
+    ) -> Dict[str, Any]:
+        """浏览 MediaVault 已接入的云盘目录。"""
+        return (
+            self.request(
+                "GET",
+                "/files/cloud/browse",
+                params={"storage": storage, "path": path or "/", "limit": limit},
+            )
+            or {}
+        )
+
     def monitor_events(
         self,
         status: Optional[str] = None,
@@ -232,6 +275,50 @@ class MediaVaultClient:
         """获取 STRM 索引统计信息。"""
         return self.request("GET", "/strm/records/stats") or {}
 
+    def strm_records(
+        self,
+        keyword: str = "",
+        page: int = 1,
+        page_size: int = 20,
+        storage: str = "",
+    ) -> Dict[str, Any]:
+        """分页检索 MediaVault STRM 索引记录。"""
+        params: Dict[str, Any] = {"page": page, "page_size": page_size}
+        if keyword:
+            params["keyword"] = keyword
+        if storage:
+            params["storage"] = storage
+        return self.request("GET", "/strm/records", params=params, timeout=8) or {}
+
+    def strm_audit_scan(self, payload: Optional[Dict[str, Any]] = None) -> Any:
+        """触发 STRM 健康审计扫描。"""
+        return self.request("POST", "/strm-audit/scan", payload=payload or {}, timeout=30)
+
+    def strm_audit_issues(self, unresolved_only: bool = True) -> Dict[str, Any]:
+        """查询 STRM 审计发现的异常问题列表。"""
+        params = {"unresolved_only": "true"} if unresolved_only else None
+        return self.request("GET", "/strm-audit/issues", params=params) or {}
+
+    def strm_audit_resolve(self, issue_id: str) -> Any:
+        """将单条 STRM 审计问题标记为已解决。"""
+        return self.request("POST", f"/strm-audit/issues/{issue_id}/resolve", payload={})
+
+    def strm_play_health(self, days: int = 7) -> Dict[str, Any]:
+        """获取近期 STRM 播放健康异常列表与汇总。"""
+        return self.request("GET", "/strm-play-health", params={"days": days}) or {}
+
+    def strm_play_health_regenerate(self, keys: List[str]) -> Any:
+        """重建指定播放异常条目对应的 STRM 文件。"""
+        return self.request("POST", "/strm-play-health/regenerate", payload={"keys": keys}, timeout=30)
+
+    def strm_play_health_set_state(self, keys: List[str], action: str = "handle") -> Any:
+        """标记播放异常条目的处理状态（handle / ignore / reopen）。"""
+        return self.request(
+            "POST",
+            "/strm-play-health/state",
+            payload={"keys": keys, "action": action},
+        )
+
     def strm_generate_status(self) -> Dict[str, Any]:
         """获取 STRM 生成任务当前状态。"""
         return self.request("GET", "/strm/generate/status") or {}
@@ -313,6 +400,14 @@ class MediaVaultClient:
         """重试失败的 Emby MediaInfo 提取任务。"""
         return self.request("POST", "/emby-mediainfo/failures/retry")
 
+    def emby_mediainfo_stop(self) -> Any:
+        """停止正在运行的 Emby MediaInfo 提取任务。"""
+        return self.request("POST", "/emby-mediainfo/stop")
+
+    def emby_mediainfo_failures(self) -> Any:
+        """查询 Emby MediaInfo 提取失败明细。"""
+        return self.request("GET", "/emby-mediainfo/failures")
+
     def emby_thumbnail_status(self) -> Dict[str, Any]:
         """获取 Emby 缩略图生成模块状态。"""
         return self.request("GET", "/emby-thumbnail") or {}
@@ -325,9 +420,21 @@ class MediaVaultClient:
         """重试失败的 Emby 缩略图生成任务。"""
         return self.request("POST", "/emby-thumbnail/failures/retry")
 
+    def emby_thumbnail_stop(self) -> Any:
+        """停止正在运行的 Emby 缩略图生成任务。"""
+        return self.request("POST", "/emby-thumbnail/stop")
+
+    def emby_thumbnail_failures(self) -> Any:
+        """查询 Emby 缩略图生成失败明细。"""
+        return self.request("GET", "/emby-thumbnail/failures")
+
     def emby_intro_skip_status(self) -> Dict[str, Any]:
         """获取 Emby 片头片尾跳过检测模块状态。"""
         return self.request("GET", "/emby-intro-skip") or {}
+
+    def emby_intro_skip_cancel(self) -> Any:
+        """取消正在运行的 Emby 片头片尾检测任务。"""
+        return self.request("POST", "/emby-intro-skip/cancel")
 
     def emby_intro_skip_detect(
         self,
