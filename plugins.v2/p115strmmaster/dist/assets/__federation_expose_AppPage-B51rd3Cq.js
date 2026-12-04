@@ -1,0 +1,1 @@
+import{i as e}from"./vuetify-C9xgp6aa.js";import t from"./__federation_expose_AppPageStart-BmoxgLfN.js";const{normalizeProps:a,guardReactiveProps:r,openBlock:o,createBlock:s}=await e("vue"),p=Object.assign({inheritAttrs:!1},{__name:"AppPage",setup:e=>(e,p)=>(o(),s(t,a(r(e.$attrs)),null,16))});export{p as default};

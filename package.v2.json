@@ -49,5 +49,18 @@
       "v1.1.0": "支持重试前自动清理 MediaVault /opt/config/offline115-attempts/*.json 尝试锁文件并强制重传；新增清锁重传按钮与独立配置弹窗标题栏。",
       "v1.0.0": "初始版本：115 上传失败自动巡检与智能重试（含防重复上传保护）、入库防抖联动 STRM/刮削/Emby 后处理、删片清理扫描、115 分享链直连转存与联邦运维面板。"
     }
+  },
+  "P115StrmMaster": {
+    "name": "115 STRM 全能助手",
+    "description": "基于 DDSRem P115StrmHelper v2.8.80 精简魔改：专注 115 网盘 STRM 生成（含 Rust 加速）、MP 原生 302、整理历史 STRM 联动与 STRM 重定向（零扫库无损换链），深度适配 MoviePilot Neo 视觉规范，已去除阿里/HDHive/MCP/FUSE/遥测等杂项。",
+    "labels": "网盘,STRM,115,302",
+    "version": "2.8.80-neo.1",
+    "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
+    "author": "4Nest (基于 DDSRem)",
+    "level": 1,
+    "release": true,
+    "history": {
+      "v2.8.80-neo.1": "基于 P115StrmHelper v2.8.80 成熟 115 内核（Rust 加速同步、完整生活事件、并发锁 302、离线下载、多端扫码），去除阿里/HDHive/捐赠/MCP/FUSE/WebDAV/分享追更与 Sentry/p115center 遥测；新增原生整理历史 STRM 桥接、STRM 重定向（原地覆写保 inode + 纳秒锁 mtime + 快照回滚）及全量 MoviePilot Neo 视觉规范换皮。"
+    }
   }
 }

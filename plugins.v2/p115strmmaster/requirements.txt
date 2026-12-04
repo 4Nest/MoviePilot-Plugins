@@ -1,0 +1,10 @@
+p115client
+qrcode
+pyahocorasick
+diskcache
+zstandard
+orjson
+numpy
+httpx[http2]
+full_strm_sync
+txt_tree_storage
