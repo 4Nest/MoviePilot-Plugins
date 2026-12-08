@@ -1,4 +1,4 @@
-"""MediaVault (Muvyo) OpenAPI 客户端封装。"""
+"""Muvyo OpenAPI 客户端封装。"""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -8,11 +8,11 @@ from app.utils.http import RequestUtils
 
 
 class MediaVaultError(RuntimeError):
-    """MediaVault 接口调用异常。"""
+    """Muvyo 接口调用异常。"""
 
 
 class MediaVaultClient:
-    """基于 MoviePilot RequestUtils 的 MediaVault HTTP 客户端。"""
+    """基于 MoviePilot RequestUtils 的 Muvyo HTTP 客户端。"""
 
     def __init__(self, base_url: str, api_key: str, timeout: int = 20) -> None:
         """初始化客户端连接参数。"""
@@ -52,9 +52,9 @@ class MediaVaultClient:
         payload: Optional[Dict[str, Any]] = None,
         timeout: Optional[int] = None,
     ) -> Any:
-        """发送请求并解包 MediaVault 标准响应体。"""
+        """发送请求并解包 Muvyo 标准响应体。"""
         if not self.is_configured():
-            raise MediaVaultError("请先配置 MediaVault 服务地址与 API Key")
+            raise MediaVaultError("请先配置 Muvyo 服务地址与 API Key")
         url = self._build_url(path, params=params)
         req = RequestUtils(
             headers=self._headers(),
@@ -73,24 +73,24 @@ class MediaVaultClient:
             raise MediaVaultError(f"不支持的 HTTP 方法: {method}")
 
         if res is None:
-            raise MediaVaultError(f"无法连接 MediaVault（{url}），请检查地址与网络连通性")
+            raise MediaVaultError(f"无法连接 Muvyo（{url}），请检查地址与网络连通性")
 
         try:
             body = res.json()
         except Exception as err:
             text = (res.text or "").strip()[:200]
             raise MediaVaultError(
-                f"MediaVault 返回非 JSON 响应（HTTP {res.status_code}）: {text}"
+                f"Muvyo 返回非 JSON 响应（HTTP {res.status_code}）: {text}"
             ) from err
 
         if res.status_code >= 400:
             msg = ""
             if isinstance(body, dict):
                 msg = str(body.get("message") or body.get("detail") or "").strip()
-            raise MediaVaultError(msg or f"MediaVault 请求失败（HTTP {res.status_code}）")
+            raise MediaVaultError(msg or f"Muvyo 请求失败（HTTP {res.status_code}）")
 
         if isinstance(body, dict) and body.get("success") is False:
-            raise MediaVaultError(str(body.get("message") or "MediaVault 操作失败"))
+            raise MediaVaultError(str(body.get("message") or "Muvyo 操作失败"))
 
         if isinstance(body, dict) and "data" in body:
             return body["data"]
@@ -698,10 +698,10 @@ class MediaVaultClient:
         return self.request("DELETE", f"/share-transfer/records/{record_id}")
 
     def test_connection(self) -> Tuple[bool, str, Dict[str, Any]]:
-        """测试 MediaVault 连通性与 API Key 有效性。"""
+        """测试 Muvyo 连通性与 API Key 有效性。"""
         try:
             health_data = self.health()
             version = health_data.get("version") or "unknown"
-            return True, f"连接成功（MediaVault {version}）", health_data
+            return True, f"连接成功（Muvyo {version}）", health_data
         except Exception as err:
             return False, str(err), {}

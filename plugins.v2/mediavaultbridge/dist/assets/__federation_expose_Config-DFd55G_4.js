@@ -68,7 +68,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
     const manualInput = ref$1("/");
     const dialogTitle = computed(() => {
       if (props.title) return props.title;
-      return props.mode === "local" ? "选择 MediaVault 本地目录" : "选择 115 网盘路径";
+      return props.mode === "local" ? "选择 Muvyo 本地目录" : "选择 115 网盘路径";
     });
     const rootLabel = computed(() => props.mode === "local" ? "根目录" : "我的网盘");
     const breadcrumbs = computed(() => {
@@ -366,7 +366,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   }
 });
 
-const MvDirPickerDialog = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-546a1f62"]]);
+const MvDirPickerDialog = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-12d85b47"]]);
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
@@ -588,7 +588,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
             }
           }
           importMsg.ok = true;
-          importMsg.msg = added > 0 ? `已导入 ${added} 条 MediaVault 规则` : "当前规则已与 MediaVault 同步";
+          importMsg.msg = added > 0 ? `已导入 ${added} 条 Muvyo 规则` : "当前规则已与 Muvyo 同步";
         } else {
           importMsg.ok = false;
           importMsg.msg = res?.message || "导入失败，请先保存有效连接信息";
@@ -643,7 +643,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 size: "16"
               })
             ]),
-            _cache[51] || (_cache[51] = _createElementVNode("span", { class: "font-weight-semibold" }, "MediaVault 联动管家配置", -1))
+            _cache[51] || (_cache[51] = _createElementVNode("span", { class: "font-weight-semibold" }, "Muvyo 联动管家配置", -1))
           ]),
           _createVNode(_component_VBtn, {
             icon: "mdi-close",
@@ -700,7 +700,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.enabled,
                   "onUpdate:modelValue": _cache[4] || (_cache[4] = ($event) => form.value.enabled = $event),
-                  label: "启用 MediaVault 联动管家",
+                  label: "启用 Muvyo 联动管家",
                   color: "primary",
                   "hide-details": "",
                   density: "compact"
@@ -727,7 +727,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.mv_url,
                         "onUpdate:modelValue": _cache[6] || (_cache[6] = ($event) => form.value.mv_url = $event),
-                        label: "MediaVault 服务地址",
+                        label: "Muvyo 服务地址",
                         placeholder: "http://192.168.2.110:7811",
                         variant: "outlined",
                         density: "compact",
@@ -746,7 +746,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                         "onUpdate:modelValue": _cache[7] || (_cache[7] = ($event) => form.value.mv_api_key = $event),
                         label: "API Key (X-API-Key)",
                         type: "password",
-                        placeholder: "MediaVault 系统设置生成的 API Key",
+                        placeholder: "Muvyo 系统设置生成的 API Key",
                         variant: "outlined",
                         density: "compact",
                         "hide-details": "auto"
@@ -839,7 +839,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               _createElementVNode("div", _hoisted_16, [
                 _cache[60] || (_cache[60] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "mv-cfg__section-title" }, "路径映射规则"),
-                  _createElementVNode("div", { class: "mv-cfg__section-desc" }, "MP 路径 → MediaVault 云盘与 STRM 前缀映射")
+                  _createElementVNode("div", { class: "mv-cfg__section-desc" }, "MP 路径 → Muvyo 云盘与 STRM 前缀映射")
                 ], -1)),
                 _createElementVNode("div", _hoisted_17, [
                   _createVNode(_component_VBtn, {
@@ -850,7 +850,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     onClick: importMappingsFromMv
                   }, {
                     default: _withCtx(() => [..._cache[58] || (_cache[58] = [
-                      _createTextVNode(" 从 MediaVault 导入 ", -1)
+                      _createTextVNode(" 从 Muvyo 导入 ", -1)
                     ])]),
                     _: 1
                   }, 8, ["loading"]),
@@ -1558,6 +1558,6 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
   }
 });
 
-const Config = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-ac5864a3"]]);
+const Config = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-19319519"]]);
 
 export { MvDirPickerDialog as M, _export_sfc as _, Config as default };

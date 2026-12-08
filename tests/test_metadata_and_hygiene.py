@@ -111,7 +111,7 @@ def test_plugin_manifest_and_runtime_hygiene() -> None:
     expected = {
         "EmbyUserManager": (EmbyUserManager, "1.3.0"),
         "SeedCleaner": (SeedCleaner, "1.1.4"),
-        "MediaVaultBridge": (MediaVaultBridge, "1.6.1"),
+        "MediaVaultBridge": (MediaVaultBridge, "1.6.2"),
     }
     for pid, (cls, ver) in expected.items():
         assert cls.__name__ == pid
@@ -132,9 +132,9 @@ def test_plugin_manifest_and_runtime_hygiene() -> None:
     assert not (REPO_ROOT / "plugins.v2" / "mediacovergenerator").exists()
 
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "v1.6.1" in readme_text
+    assert "v1.6.2" in readme_text
     assert "v1.3.0" in readme_text
     assert "v1.1.4" in readme_text
-    assert "MediaVault 联动管家" in readme_text
+    assert "Muvyo 联动管家" in readme_text
     assert "bilibilinotify" not in readme_text.lower()
     assert "mediacovergenerator" not in readme_text.lower()

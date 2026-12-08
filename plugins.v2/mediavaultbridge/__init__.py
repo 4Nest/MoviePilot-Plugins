@@ -1,4 +1,4 @@
-"""MoviePilot V2 MediaVault (Muvyo) 联动管家插件。"""
+"""MoviePilot V2 Muvyo 联动管家插件。"""
 from __future__ import annotations
 
 import copy
@@ -121,15 +121,15 @@ def _now_str() -> str:
 
 
 class MediaVaultBridge(_PluginBase):
-    """联动 MediaVault (Muvyo) 的综合管家插件。"""
+    """联动 Muvyo 的综合管家插件。"""
 
-    plugin_name = "MediaVault 联动管家"
+    plugin_name = "Muvyo 联动管家"
     plugin_desc = (
-        "联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存、离线完成后 NEO 115 云端识别整理与 STRM、"
+        "联动 Muvyo：115/BT 离线下载与分享转存、离线完成后 NEO 115 云端识别整理与 STRM、"
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾、STRM 体检清理闭环。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.6.1"
+    plugin_version = "1.6.2"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -307,7 +307,7 @@ class MediaVaultBridge(_PluginBase):
         return [
             {
                 "nav_key": "main",
-                "title": "MediaVault",
+                "title": "Muvyo",
                 "icon": "mdi-cloud-upload",
                 "section": "organize",
                 "permission": "manage",
@@ -322,14 +322,14 @@ class MediaVaultBridge(_PluginBase):
             {
                 "cmd": "/mv_offline",
                 "event": EventType.PluginAction,
-                "desc": "查看或提交 MediaVault 115 离线下载任务",
+                "desc": "查看或提交 Muvyo 115 离线下载任务",
                 "category": "网盘",
                 "data": {"action": "mv_offline_download"},
             },
             {
                 "cmd": "/mv_retry",
                 "event": EventType.PluginAction,
-                "desc": "重试 MediaVault 115 上传失败任务",
+                "desc": "重试 Muvyo 115 上传失败任务",
                 "category": "网盘",
                 "data": {"action": "mv_retry_uploads"},
             },
@@ -351,7 +351,7 @@ class MediaVaultBridge(_PluginBase):
             services.append(
                 {
                     "id": "mediavault_upload_retry",
-                    "name": "MediaVault 115 上传失败巡检与重试",
+                    "name": "Muvyo 115 上传失败巡检与重试",
                     "trigger": trigger,
                     "func": self.run_upload_retry_cycle,
                     "kwargs": {"source": "schedule"},
@@ -362,7 +362,7 @@ class MediaVaultBridge(_PluginBase):
             services.append(
                 {
                     "id": "mediavault_offline_watch",
-                    "name": "MediaVault 离线任务完成追踪与联动",
+                    "name": "Muvyo 离线任务完成追踪与联动",
                     "trigger": CronTrigger.from_crontab("*/3 * * * *"),
                     "func": self.run_offline_watch_cycle,
                     "kwargs": {"source": "schedule"},
@@ -1451,7 +1451,7 @@ class MediaVaultBridge(_PluginBase):
         """提取并提交离线下载链接，同时登记可追踪的磁力任务 hash。"""
         client = self._build_client()
         if not client.is_configured():
-            raise MediaVaultError("请先配置 MediaVault 地址与 API Key")
+            raise MediaVaultError("请先配置 Muvyo 地址与 API Key")
 
         urls = extract_offline_urls(raw_text, include_http=include_http)
         if not urls:
@@ -1520,7 +1520,7 @@ class MediaVaultBridge(_PluginBase):
 
         client = self._build_client()
         if not client.is_configured():
-            return {"success": False, "message": "未配置 MediaVault 地址或 API Key"}
+            return {"success": False, "message": "未配置 Muvyo 地址或 API Key"}
 
         if not self._offline_watch_lock.acquire(blocking=False):
             return {"success": False, "message": "上一次离线任务巡检尚未结束"}
@@ -1698,7 +1698,7 @@ class MediaVaultBridge(_PluginBase):
                 )
                 if od.get("notify_on_complete", True):
                     self._send_notice(
-                        "MediaVault 离线下载已完成",
+                        "Muvyo 离线下载已完成",
                         f"以下离线任务已下载完成：\n{names}{suffix}{post_line}",
                     )
 
@@ -1715,7 +1715,7 @@ class MediaVaultBridge(_PluginBase):
                 )
                 if od.get("notify_on_complete", True):
                     self._send_notice(
-                        "MediaVault 离线下载失败",
+                        "Muvyo 离线下载失败",
                         f"以下离线任务下载失败：\n{names}",
                     )
 
@@ -1750,7 +1750,7 @@ class MediaVaultBridge(_PluginBase):
         """巡检 MediaVault 115 上传失败事件，自动重试可恢复项并对需核对项告警。"""
         client = self._build_client()
         if not client.is_configured():
-            return {"success": False, "message": "未配置 MediaVault 地址或 API Key"}
+            return {"success": False, "message": "未配置 Muvyo 地址或 API Key"}
 
         if not self._retry_lock.acquire(blocking=False):
             return {"success": False, "message": "上一次上传失败巡检尚未结束"}
@@ -1775,7 +1775,7 @@ class MediaVaultBridge(_PluginBase):
                                 reason_text,
                             )
                             self._send_notice(
-                                "MediaVault 115 风控熔断告警",
+                                "Muvyo 115 风控熔断告警",
                                 f"CloudGuard 检测到异常状态，已自动暂停 115 上传失败重试：\n{reason_text}",
                             )
                         return {
@@ -1878,7 +1878,7 @@ class MediaVaultBridge(_PluginBase):
                 self._append_log("upload_retry", "success", summary, f"来源={source}；文件={names}{suffix}")
                 if ur.get("notify_on_retry", True):
                     self._send_notice(
-                        "MediaVault 115 上传失败自动重试",
+                        "Muvyo 115 上传失败自动重试",
                         f"{summary}\n文件：{names}{suffix}",
                     )
 
@@ -1904,8 +1904,8 @@ class MediaVaultBridge(_PluginBase):
                 )
                 if ur.get("notify_on_manual_required", True):
                     self._send_notice(
-                        "MediaVault 115 上传异常（需人工核对）",
-                        f"以下 {len(new_manual)} 个上传失败命中防重复/风控规则，已跳过自动重试，请在 MediaVault 联动面板核对后决定是否强制重试：\n{names}",
+                        "Muvyo 115 上传异常（需人工核对）",
+                        f"以下 {len(new_manual)} 个上传失败命中防重复/风控规则，已跳过自动重试，请在 Muvyo 联动面板核对后决定是否强制重试：\n{names}",
                     )
 
             return {
@@ -1950,7 +1950,7 @@ class MediaVaultBridge(_PluginBase):
                     except Exception:
                         pass
                     self._send_notice(
-                        "MediaVault 离线下载已提交",
+                        "Muvyo 离线下载已提交",
                         f"已提交 {info['count']} 条离线任务到 {info['storage']}（{info['wp_path'] or '默认目录'}）{quota_note}",
                     )
                 else:
@@ -1969,14 +1969,14 @@ class MediaVaultBridge(_PluginBase):
                         else ""
                     )
                     self._send_notice(
-                        "MediaVault 离线下载概览",
+                        "Muvyo 离线下载概览",
                         f"存储：{storage}\n{quota_line}"
                         f"任务总数：{summary['total']}（进行中 {summary['active']} · 已完成 {summary['finished']} · 失败 {summary['failed']}）\n"
                         "发送 /mv_offline <磁力/电驴/直链> 可直接添加离线任务。",
                     )
             except Exception as err:
                 self._append_log("offline_download", "error", "远程命令离线操作失败", str(err))
-                self._send_notice("MediaVault 离线下载失败", str(err))
+                self._send_notice("Muvyo 离线下载失败", str(err))
         elif action == "mv_retry_uploads":
             result = self.run_upload_retry_cycle(source="command")
             msg = (
@@ -1985,7 +1985,7 @@ class MediaVaultBridge(_PluginBase):
                 if result.get("success")
                 else f"执行失败：{result.get('message')}"
             )
-            self._send_notice("MediaVault 115 失败重试结果", msg)
+            self._send_notice("Muvyo 115 失败重试结果", msg)
 
     @eventmanager.register(EventType.UserMessage)
     def on_user_message(self, event: Event) -> None:
@@ -2039,7 +2039,7 @@ class MediaVaultBridge(_PluginBase):
                         results.append(f"联动：{'、'.join(post_done)}")
 
                 self._send_notice(
-                    "MediaVault 115 分享链转存",
+                    "Muvyo 115 分享链转存",
                     "\n".join(results),
                 )
 
@@ -2062,12 +2062,12 @@ class MediaVaultBridge(_PluginBase):
                     except Exception:
                         pass
                     self._send_notice(
-                        "MediaVault 自动提交离线下载",
+                        "Muvyo 自动提交离线下载",
                         f"已从消息识别并提交 {info['count']} 条离线任务到 {info['storage']}（{info['wp_path'] or '默认目录'}）{quota_note}",
                     )
                 except Exception as err:
                     self._append_log("offline_download", "error", "消息自动提交离线失败", str(err))
-                    self._send_notice("MediaVault 自动离线下载失败", str(err))
+                    self._send_notice("Muvyo 自动离线下载失败", str(err))
 
     # ── 原生整理历史 STRM / 云盘路径桥接 ───────────────────────────────────────
 
@@ -2230,7 +2230,7 @@ class MediaVaultBridge(_PluginBase):
                 "endpoint": self.api_overview,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "获取 MediaVault 联动总览",
+                "summary": "获取 Muvyo 联动总览",
             },
             {
                 "path": "/config",
@@ -2251,21 +2251,21 @@ class MediaVaultBridge(_PluginBase):
                 "endpoint": self.api_test_connection,
                 "methods": ["POST"],
                 "auth": "bear",
-                "summary": "测试 MediaVault 连通性",
+                "summary": "测试 Muvyo 连通性",
             },
             {
                 "path": "/browse",
                 "endpoint": self.api_browse_dir,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "浏览 MediaVault 云盘或本地目录",
+                "summary": "浏览 Muvyo 云盘或本地目录",
             },
             {
                 "path": "/monitor/import-mappings",
                 "endpoint": self.api_import_mappings,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "从 MediaVault 监控规则导入路径映射",
+                "summary": "从 Muvyo 监控规则导入路径映射",
             },
             {
                 "path": "/queue",
@@ -2328,7 +2328,7 @@ class MediaVaultBridge(_PluginBase):
                 "endpoint": self.api_trigger_action,
                 "methods": ["POST"],
                 "auth": "bear",
-                "summary": "手动触发 MediaVault 运维动作",
+                "summary": "手动触发 Muvyo 运维动作",
             },
             {
                 "path": "/quick-paths",
@@ -2486,7 +2486,7 @@ class MediaVaultBridge(_PluginBase):
                 data={
                     "configured": False,
                     "connected": False,
-                    "error": "尚未配置 MediaVault 服务地址与 API Key",
+                    "error": "尚未配置 Muvyo 服务地址与 API Key",
                     "config": copy.deepcopy(self._config),
                 },
             )
@@ -2658,7 +2658,7 @@ class MediaVaultBridge(_PluginBase):
         """获取 MediaVault 失败的监控上传事件，并附加智能重试分类与计数。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         try:
             ur = self._config.get("upload_retry") or {}
             skip_regex = str(ur.get("skip_keywords_regex") or "")
@@ -2706,7 +2706,7 @@ class MediaVaultBridge(_PluginBase):
         """手动触发单条、批量或自动策略重试 115 上传失败任务。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         try:
             mode = str(payload.get("mode") or "ids")
             force = bool(payload.get("force", False))
@@ -2781,7 +2781,7 @@ class MediaVaultBridge(_PluginBase):
         """统一执行前端一键运维操作（STRM、刮削、清理与审计）。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
 
         action = str(payload.get("action") or "").strip()
         storage = str(payload.get("storage") or self._config.get("default_storage") or "115-default")
@@ -2801,7 +2801,7 @@ class MediaVaultBridge(_PluginBase):
                 move_rule = find_cloud_move_source_rule(source_dir, monitor_cfg)
                 if move_rule:
                     msg = (
-                        f"目录 {source_dir} 已配置 MediaVault 自动移动整理至 {move_rule['target_dir'] or '目标库'}，"
+                        f"目录 {source_dir} 已配置 Muvyo 自动移动整理至 {move_rule['target_dir'] or '目标库'}，"
                         f"直接生成 STRM 会产生重复与死链，已自动拦截（请对 {move_rule['target_dir'] or '/media'} 执行）"
                     )
                     self._append_log("manual_action", "warning", "拦截中转目录 STRM 生成", msg)
@@ -2983,7 +2983,7 @@ class MediaVaultBridge(_PluginBase):
         """聚合指定云盘的离线通道、配额、BT 桥接状态与任务列表。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         target_storage = self._resolve_offline_storage(storage)
         errors: List[str] = []
 
@@ -3155,7 +3155,7 @@ class MediaVaultBridge(_PluginBase):
         """手动触发单条已完成离线任务的 NEO 115 云端识别重命名并移入中转目录。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         info_hash = str(payload.get("info_hash") or "").strip().lower()
         name = str(payload.get("name") or "").strip()
         del_path = str(payload.get("del_path") or "").strip()
@@ -3255,7 +3255,7 @@ class MediaVaultBridge(_PluginBase):
         """统一代理浏览 MediaVault 云盘目录或容器内本地目录。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         target_path = str(path or "/").strip() or "/"
         target_storage = str(storage or self._config.get("default_storage") or "115-default").strip()
         try:
@@ -3309,7 +3309,7 @@ class MediaVaultBridge(_PluginBase):
         """从 MediaVault 启用的目录监控规则提取路径映射建议。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         try:
             mc = client.monitor_config()
             rules = extract_monitor_mapping_rules(
@@ -3318,7 +3318,7 @@ class MediaVaultBridge(_PluginBase):
             )
             return schemas.Response(
                 success=True,
-                message=f"已从 MediaVault 读取 {len(rules)} 条启用规则",
+                message=f"已从 Muvyo 读取 {len(rules)} 条启用规则",
                 data=[r.to_dict() for r in rules],
             )
         except Exception as err:
@@ -3332,7 +3332,7 @@ class MediaVaultBridge(_PluginBase):
         """查询 MediaVault 实时上传排队队列、正在上传任务与 CloudGuard 状态。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         try:
             queue = client.monitor_queue(limit=limit)
             status = client.monitor_status()
@@ -3365,7 +3365,7 @@ class MediaVaultBridge(_PluginBase):
         """执行实时监控队列动作：跳过延迟、取消单条或清空队列。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         action = str(payload.get("action") or "").strip()
         try:
             if action == "skip_delay":
@@ -3399,7 +3399,7 @@ class MediaVaultBridge(_PluginBase):
         """聚合 STRM 失效清理扫描结果、播放健康异常明细与审计问题列表。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         errors: List[str] = []
 
         def _safe(label: str, fn):
@@ -3435,7 +3435,7 @@ class MediaVaultBridge(_PluginBase):
         """执行用户复核勾选的失效 STRM 清理。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         items = payload.get("items")
         if not isinstance(items, list) or not items:
             return schemas.Response(success=False, message="请至少勾选一条待清理的失效 STRM")
@@ -3455,7 +3455,7 @@ class MediaVaultBridge(_PluginBase):
         """对播放健康异常条目执行重建 STRM 或标记已处理/忽略。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         keys = payload.get("keys")
         action = str(payload.get("action") or "regenerate").strip()
         if not isinstance(keys, list) or not keys:
@@ -3484,7 +3484,7 @@ class MediaVaultBridge(_PluginBase):
         """将 STRM 审计问题标记为已解决。"""
         client = self._build_client()
         if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         issue_id = str(payload.get("id") or "").strip()
         if not issue_id:
             return schemas.Response(success=False, message="缺少问题 ID")

@@ -394,7 +394,7 @@ async function loadOverview(silent = false) {
       syncPolling()
     }
   } catch (err: any) {
-    if (!silent) notify(err?.message || '加载 MediaVault 概览失败', 'error')
+    if (!silent) notify(err?.message || '加载 Muvyo 概览失败', 'error')
   } finally {
     if (!silent) loading.value = false
   }
@@ -809,7 +809,7 @@ onBeforeUnmount(() => {
         </span>
         <div class="min-w-0">
           <div class="mv-title">
-            <span class="text-truncate">MediaVault 联动管家</span>
+            <span class="text-truncate">Muvyo 联动管家</span>
             <VChip size="x-small" variant="tonal" :color="isConnected ? 'success' : 'warning'">
               {{ isConnected ? `v${overview.health?.version || 'online'}` : '未连接' }}
             </VChip>
@@ -855,9 +855,9 @@ onBeforeUnmount(() => {
         <span class="mv-icon-badge mv-icon-badge--lg">
           <VIcon icon="mdi-link-variant" size="20" />
         </span>
-        <div class="mv-section-title">尚未连接 MediaVault 实例</div>
+        <div class="mv-section-title">尚未连接 Muvyo 实例</div>
         <div class="mv-subtitle text-center" style="max-width: 400px">
-          填入 MediaVault 服务地址与 API Key 后即可启用离线下载、上传护盾与 STRM 联动。
+          填入 Muvyo 服务地址与 API Key 后即可启用离线下载、上传护盾与 STRM 联动。
         </div>
         <VBtn
           size="small"
@@ -1055,7 +1055,7 @@ onBeforeUnmount(() => {
           <div class="mv-ops-head">
             <div>
               <div class="mv-section-title">目录级快捷运维</div>
-              <div class="mv-subtitle">自动同步 MediaVault 启用规则，点选即可执行增量运维</div>
+              <div class="mv-subtitle">自动同步 Muvyo 启用规则，点选即可执行增量运维</div>
             </div>
             <VBtn size="small" variant="tonal" color="primary" prepend-icon="mdi-plus" @click="openSavePairDialog">
               存为常用
@@ -1569,7 +1569,7 @@ onBeforeUnmount(() => {
                   {{ deleteConfirms.length }}
                 </VChip>
               </div>
-              <div class="mv-subtitle">来自 MediaVault Webhook 的删片二次确认队列</div>
+              <div class="mv-subtitle">来自 Muvyo Webhook 的删片二次确认队列</div>
             </div>
           </div>
           <div class="pa-3">
@@ -2003,7 +2003,7 @@ onBeforeUnmount(() => {
           <VBtn icon="mdi-close" size="small" variant="text" @click="clearQueueConfirm = false" />
         </div>
         <VCardText class="pa-4">
-          <div class="text-body-2">确定清空 MediaVault 目录监控中等待上传的队列项吗？本地源文件不会被删除。</div>
+          <div class="text-body-2">确定清空 Muvyo 目录监控中等待上传的队列项吗？本地源文件不会被删除。</div>
           <div class="d-flex justify-end ga-2 mt-4">
             <VBtn size="small" variant="text" @click="clearQueueConfirm = false">取消</VBtn>
             <VBtn
@@ -2032,7 +2032,7 @@ onBeforeUnmount(() => {
         </div>
         <VCardText class="pa-4">
           <div class="text-body-2">
-            即将通知 MediaVault 删除已勾选的 <strong>{{ selectedCleanupIds.length }}</strong> 项失效 STRM 文件及对应索引记录（不触碰有效云盘文件）。
+            即将通知 Muvyo 删除已勾选的 <strong>{{ selectedCleanupIds.length }}</strong> 项失效 STRM 文件及对应索引记录（不触碰有效云盘文件）。
           </div>
           <div class="d-flex justify-end ga-2 mt-4">
             <VBtn size="small" variant="text" @click="cleanupConfirmDialog = false">取消</VBtn>
@@ -2056,7 +2056,7 @@ onBeforeUnmount(() => {
         <div class="mv-dialog__header">
           <div class="d-flex align-center ga-2">
             <VIcon icon="mdi-cog-outline" size="18" color="primary" />
-            <span class="font-weight-semibold">MediaVault 联动配置</span>
+            <span class="font-weight-semibold">Muvyo 联动配置</span>
           </div>
           <VBtn icon="mdi-close" size="small" variant="text" @click="settingsDialog = false" />
         </div>

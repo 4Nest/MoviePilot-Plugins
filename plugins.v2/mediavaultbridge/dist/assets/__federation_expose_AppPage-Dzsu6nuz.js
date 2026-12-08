@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import Config, { _ as _export_sfc, M as MvDirPickerDialog } from './__federation_expose_Config-Clat1L5A.js';
+import Config, { _ as _export_sfc, M as MvDirPickerDialog } from './__federation_expose_Config-DFd55G_4.js';
 
 function formatBytes(bytes) {
   const num = Number(bytes || 0);
@@ -835,7 +835,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             _createElementVNode$1("div", _hoisted_11$1, [
               _createElementVNode$1("div", null, [
                 _cache[31] || (_cache[31] = _createElementVNode$1("div", { class: "mv-section-title" }, "提交离线下载任务", -1)),
-                _createElementVNode$1("div", _hoisted_12$1, _toDisplayString$1(isBtRoute.value ? "支持磁力链接，由 MediaVault BT 下载后自动上传云盘" : "支持磁力、电驴、HTTP/FTP，可直接粘贴整段资源帖"), 1)
+                _createElementVNode$1("div", _hoisted_12$1, _toDisplayString$1(isBtRoute.value ? "支持磁力链接，由 Muvyo BT 下载后自动上传云盘" : "支持磁力、电驴、HTTP/FTP，可直接粘贴整段资源帖"), 1)
               ]),
               _createElementVNode$1("div", _hoisted_13$1, [
                 storageOptions.value.length > 1 ? (_openBlock$1(), _createBlock$1(_component_VSelect, {
@@ -927,7 +927,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                     _createVNode$1(_component_VTextField, {
                       modelValue: offlineForm.wp_path,
                       "onUpdate:modelValue": _cache[4] || (_cache[4] = ($event) => offlineForm.wp_path = $event),
-                      label: "保存到云盘目录（留空使用 MediaVault 默认离线路径）",
+                      label: "保存到云盘目录（留空使用 Muvyo 默认离线路径）",
                       placeholder: "/media/Inbox",
                       variant: "outlined",
                       density: "compact",
@@ -1753,7 +1753,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   }
 });
 
-const CloudInboxPanel = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-e1e87cb3"]]);
+const CloudInboxPanel = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-a9aca9ba"]]);
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
@@ -2354,7 +2354,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
           syncPolling();
         }
       } catch (err) {
-        if (!silent) notify(err?.message || "加载 MediaVault 概览失败", "error");
+        if (!silent) notify(err?.message || "加载 Muvyo 概览失败", "error");
       } finally {
         if (!silent) loading.value = false;
       }
@@ -2752,7 +2752,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
             ]),
             _createElementVNode("div", _hoisted_5, [
               _createElementVNode("div", _hoisted_6, [
-                _cache[52] || (_cache[52] = _createElementVNode("span", { class: "text-truncate" }, "MediaVault 联动管家", -1)),
+                _cache[52] || (_cache[52] = _createElementVNode("span", { class: "text-truncate" }, "Muvyo 联动管家", -1)),
                 _createVNode(_component_VChip, {
                   size: "x-small",
                   variant: "tonal",
@@ -2832,11 +2832,11 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 size: "20"
               })
             ]),
-            _cache[58] || (_cache[58] = _createElementVNode("div", { class: "mv-section-title" }, "尚未连接 MediaVault 实例", -1)),
+            _cache[58] || (_cache[58] = _createElementVNode("div", { class: "mv-section-title" }, "尚未连接 Muvyo 实例", -1)),
             _cache[59] || (_cache[59] = _createElementVNode("div", {
               class: "mv-subtitle text-center",
               style: { "max-width": "400px" }
-            }, " 填入 MediaVault 服务地址与 API Key 后即可启用离线下载、上传护盾与 STRM 联动。 ", -1)),
+            }, " 填入 Muvyo 服务地址与 API Key 后即可启用离线下载、上传护盾与 STRM 联动。 ", -1)),
             _createVNode(_component_VBtn, {
               size: "small",
               color: "primary",
@@ -3099,7 +3099,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               _createElementVNode("div", _hoisted_40, [
                 _cache[72] || (_cache[72] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "mv-section-title" }, "目录级快捷运维"),
-                  _createElementVNode("div", { class: "mv-subtitle" }, "自动同步 MediaVault 启用规则，点选即可执行增量运维")
+                  _createElementVNode("div", { class: "mv-subtitle" }, "自动同步 Muvyo 启用规则，点选即可执行增量运维")
                 ], -1)),
                 _createVNode(_component_VBtn, {
                   size: "small",
@@ -3765,7 +3765,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                       _: 1
                     })
                   ]),
-                  _cache[97] || (_cache[97] = _createElementVNode("div", { class: "mv-subtitle" }, "来自 MediaVault Webhook 的删片二次确认队列", -1))
+                  _cache[97] || (_cache[97] = _createElementVNode("div", { class: "mv-subtitle" }, "来自 Muvyo Webhook 的删片二次确认队列", -1))
                 ])
               ]),
               _createElementVNode("div", _hoisted_121, [
@@ -4357,7 +4357,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 ]),
                 _createVNode(_component_VCardText, { class: "pa-4" }, {
                   default: _withCtx(() => [
-                    _cache[125] || (_cache[125] = _createElementVNode("div", { class: "text-body-2" }, "确定清空 MediaVault 目录监控中等待上传的队列项吗？本地源文件不会被删除。", -1)),
+                    _cache[125] || (_cache[125] = _createElementVNode("div", { class: "text-body-2" }, "确定清空 Muvyo 目录监控中等待上传的队列项吗？本地源文件不会被删除。", -1)),
                     _createElementVNode("div", _hoisted_188, [
                       _createVNode(_component_VBtn, {
                         size: "small",
@@ -4418,7 +4418,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 _createVNode(_component_VCardText, { class: "pa-4" }, {
                   default: _withCtx(() => [
                     _createElementVNode("div", _hoisted_191, [
-                      _cache[127] || (_cache[127] = _createTextVNode(" 即将通知 MediaVault 删除已勾选的 ", -1)),
+                      _cache[127] || (_cache[127] = _createTextVNode(" 即将通知 Muvyo 删除已勾选的 ", -1)),
                       _createElementVNode("strong", null, _toDisplayString(selectedCleanupIds.value.length), 1),
                       _cache[128] || (_cache[128] = _createTextVNode(" 项失效 STRM 文件及对应索引记录（不触碰有效云盘文件）。 ", -1))
                     ]),
@@ -4471,7 +4471,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                       size: "18",
                       color: "primary"
                     }),
-                    _cache[131] || (_cache[131] = _createElementVNode("span", { class: "font-weight-semibold" }, "MediaVault 联动配置", -1))
+                    _cache[131] || (_cache[131] = _createElementVNode("span", { class: "font-weight-semibold" }, "Muvyo 联动配置", -1))
                   ]),
                   _createVNode(_component_VBtn, {
                     icon: "mdi-close",
@@ -4528,6 +4528,6 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
   }
 });
 
-const AppPage = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-8e2ee335"]]);
+const AppPage = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-bb0c04d8"]]);
 
 export { AppPage as default };

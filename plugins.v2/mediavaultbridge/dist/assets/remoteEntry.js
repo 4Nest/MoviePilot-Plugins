@@ -2,14 +2,14 @@ const currentImports = {};
       const exportSet = new Set(['Module', '__esModule', 'default', '_export_sfc']);
       let moduleMap = {
 "./Page":()=>{
-      dynamicLoadingCss(["__federation_expose_AppPage-CxNUiJFv.css","__federation_expose_Config-CpOLpMBF.css"], false, './Page');
-      return __federation_import('./__federation_expose_Page-DmuXl73f.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_AppPage-BBbLVOJw.css","__federation_expose_Config-DjT4Yk52.css"], false, './Page');
+      return __federation_import('./__federation_expose_Page-DA8pjFz0.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Config":()=>{
-      dynamicLoadingCss(["__federation_expose_Config-CpOLpMBF.css"], false, './Config');
-      return __federation_import('./__federation_expose_Config-Clat1L5A.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_Config-DjT4Yk52.css"], false, './Config');
+      return __federation_import('./__federation_expose_Config-DFd55G_4.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["__federation_expose_AppPage-CxNUiJFv.css","__federation_expose_Config-CpOLpMBF.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-DIxHSdxm.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["__federation_expose_AppPage-BBbLVOJw.css","__federation_expose_Config-DjT4Yk52.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-Dzsu6nuz.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

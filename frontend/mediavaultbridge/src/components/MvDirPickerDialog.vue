@@ -28,7 +28,7 @@ const manualInput = ref('/')
 
 const dialogTitle = computed(() => {
   if (props.title) return props.title
-  return props.mode === 'local' ? '选择 MediaVault 本地目录' : '选择 115 网盘路径'
+  return props.mode === 'local' ? '选择 Muvyo 本地目录' : '选择 115 网盘路径'
 })
 
 const rootLabel = computed(() => (props.mode === 'local' ? '根目录' : '我的网盘'))

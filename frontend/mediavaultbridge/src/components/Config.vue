@@ -252,7 +252,7 @@ async function importMappingsFromMv() {
         }
       }
       importMsg.ok = true
-      importMsg.msg = added > 0 ? `已导入 ${added} 条 MediaVault 规则` : '当前规则已与 MediaVault 同步'
+      importMsg.msg = added > 0 ? `已导入 ${added} 条 Muvyo 规则` : '当前规则已与 Muvyo 同步'
     } else {
       importMsg.ok = false
       importMsg.msg = res?.message || '导入失败，请先保存有效连接信息'
@@ -298,7 +298,7 @@ function submit() {
         <span class="mv-cfg__icon-badge">
           <VIcon icon="mdi-cog-outline" size="16" />
         </span>
-        <span class="font-weight-semibold">MediaVault 联动管家配置</span>
+        <span class="font-weight-semibold">Muvyo 联动管家配置</span>
       </div>
       <VBtn icon="mdi-close" size="small" variant="text" @click="emit('close')" />
     </div>
@@ -347,7 +347,7 @@ function submit() {
           <div class="mv-switch-grid">
             <VSwitch
               v-model="form.enabled"
-              label="启用 MediaVault 联动管家"
+              label="启用 Muvyo 联动管家"
               color="primary"
               hide-details
               density="compact"
@@ -365,7 +365,7 @@ function submit() {
             <VCol cols="12" md="6">
               <VTextField
                 v-model="form.mv_url"
-                label="MediaVault 服务地址"
+                label="Muvyo 服务地址"
                 placeholder="http://192.168.2.110:7811"
                 variant="outlined"
                 density="compact"
@@ -377,7 +377,7 @@ function submit() {
                 v-model="form.mv_api_key"
                 label="API Key (X-API-Key)"
                 type="password"
-                placeholder="MediaVault 系统设置生成的 API Key"
+                placeholder="Muvyo 系统设置生成的 API Key"
                 variant="outlined"
                 density="compact"
                 hide-details="auto"
@@ -452,7 +452,7 @@ function submit() {
           <div class="mv-cfg__section-head">
             <div>
               <div class="mv-cfg__section-title">路径映射规则</div>
-              <div class="mv-cfg__section-desc">MP 路径 → MediaVault 云盘与 STRM 前缀映射</div>
+              <div class="mv-cfg__section-desc">MP 路径 → Muvyo 云盘与 STRM 前缀映射</div>
             </div>
             <div class="d-flex flex-wrap ga-2">
               <VBtn
@@ -462,7 +462,7 @@ function submit() {
                 :loading="importingMappings"
                 @click="importMappingsFromMv"
               >
-                从 MediaVault 导入
+                从 Muvyo 导入
               </VBtn>
               <VBtn size="small" variant="tonal" color="primary" prepend-icon="mdi-plus" @click="addMapping">
                 新增映射

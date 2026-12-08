@@ -714,7 +714,7 @@ onBeforeUnmount(() => {
           <div>
             <div class="mv-section-title">提交离线下载任务</div>
             <div class="mv-subtitle">
-              {{ isBtRoute ? '支持磁力链接，由 MediaVault BT 下载后自动上传云盘' : '支持磁力、电驴、HTTP/FTP，可直接粘贴整段资源帖' }}
+              {{ isBtRoute ? '支持磁力链接，由 Muvyo BT 下载后自动上传云盘' : '支持磁力、电驴、HTTP/FTP，可直接粘贴整段资源帖' }}
             </div>
           </div>
           <div class="d-flex align-center ga-2">
@@ -780,7 +780,7 @@ onBeforeUnmount(() => {
           <VCol cols="12" md="7">
             <VTextField
               v-model="offlineForm.wp_path"
-              label="保存到云盘目录（留空使用 MediaVault 默认离线路径）"
+              label="保存到云盘目录（留空使用 Muvyo 默认离线路径）"
               placeholder="/media/Inbox"
               variant="outlined"
               density="compact"
