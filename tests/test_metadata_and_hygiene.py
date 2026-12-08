@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from app.plugins.embyusermanager import EmbyUserManager
-from app.plugins.mediavaultbridge import MediaVaultBridge
+from app.plugins.muvyobridge import MuvyoBridge
 from app.plugins.seedcleaner import SeedCleaner
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -25,10 +25,10 @@ def test_plugin_frontend_antigravity_design_and_icon_contract() -> None:
     seed_app = (REPO_ROOT / "frontend/seedcleaner/src/components/AppPage.vue").read_text(encoding="utf-8")
     seed_dry = (REPO_ROOT / "frontend/seedcleaner/src/components/DryRunPage.vue").read_text(encoding="utf-8")
     seed_cfg = (REPO_ROOT / "frontend/seedcleaner/src/components/Config.vue").read_text(encoding="utf-8")
-    mv_app = (REPO_ROOT / "frontend/mediavaultbridge/src/components/AppPage.vue").read_text(encoding="utf-8")
-    mv_inbox = (REPO_ROOT / "frontend/mediavaultbridge/src/components/CloudInboxPanel.vue").read_text(encoding="utf-8")
-    mv_cfg = (REPO_ROOT / "frontend/mediavaultbridge/src/components/Config.vue").read_text(encoding="utf-8")
-    mv_dir = (REPO_ROOT / "frontend/mediavaultbridge/src/components/MvDirPickerDialog.vue").read_text(encoding="utf-8")
+    mv_app = (REPO_ROOT / "frontend/muvyobridge/src/components/AppPage.vue").read_text(encoding="utf-8")
+    mv_inbox = (REPO_ROOT / "frontend/muvyobridge/src/components/CloudInboxPanel.vue").read_text(encoding="utf-8")
+    mv_cfg = (REPO_ROOT / "frontend/muvyobridge/src/components/Config.vue").read_text(encoding="utf-8")
+    mv_dir = (REPO_ROOT / "frontend/muvyobridge/src/components/MvDirPickerDialog.vue").read_text(encoding="utf-8")
 
     all_vue_sources = [emby_app, emby_cfg, seed_app, seed_dry, seed_cfg, mv_app, mv_inbox, mv_cfg, mv_dir]
 
@@ -106,12 +106,12 @@ def test_plugin_frontend_antigravity_design_and_icon_contract() -> None:
 def test_plugin_manifest_and_runtime_hygiene() -> None:
     """保留插件的键名、类名、版本号、Release 声明及运行目录结构必须完全一致且无源码残留。"""
     pkg = json.loads((REPO_ROOT / "package.v2.json").read_text(encoding="utf-8"))
-    assert set(pkg.keys()) == {"EmbyUserManager", "SeedCleaner", "MediaVaultBridge"}
+    assert set(pkg.keys()) == {"EmbyUserManager", "SeedCleaner", "MuvyoBridge"}
 
     expected = {
         "EmbyUserManager": (EmbyUserManager, "1.3.0"),
         "SeedCleaner": (SeedCleaner, "1.1.4"),
-        "MediaVaultBridge": (MediaVaultBridge, "1.8.3"),
+        "MuvyoBridge": (MuvyoBridge, "2.0.0"),
     }
     for pid, (cls, ver) in expected.items():
         assert cls.__name__ == pid
@@ -132,7 +132,7 @@ def test_plugin_manifest_and_runtime_hygiene() -> None:
     assert not (REPO_ROOT / "plugins.v2" / "mediacovergenerator").exists()
 
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "v1.8.3" in readme_text
+    assert "v2.0.0" in readme_text
     assert "v1.3.0" in readme_text
     assert "v1.1.4" in readme_text
     assert "Muvyo 联动管家" in readme_text

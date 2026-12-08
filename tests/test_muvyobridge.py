@@ -1,4 +1,4 @@
-"""MediaVaultBridge 联动插件核心引擎与 API 回归测试。"""
+"""MuvyoBridge 联动插件核心引擎与 API 回归测试。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from app.core.event import Event
-from app.plugins.mediavaultbridge import MediaVaultBridge
-from app.plugins.mediavaultbridge.engine import (
+from app.plugins.muvyobridge import MuvyoBridge
+from app.plugins.muvyobridge.engine import (
     PathMappingRule,
     build_offline_task_candidate_paths,
     classify_failed_event,
@@ -108,7 +108,7 @@ def test_extract_115_share_urls() -> None:
 
 def test_upload_retry_cycle_clears_lock_and_retries() -> None:
     """自动巡检应先清理 offline115-attempts/*.json 再强制重传锁失败项，并对风控项去重告警。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -144,7 +144,7 @@ def test_upload_retry_cycle_clears_lock_and_retries() -> None:
 
 def test_user_message_share_and_legacy_config_compat() -> None:
     """用户分享链消息应按开关转存，且旧配置残留的 delete_hooks / emby_hooks 应平滑忽略不报错。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -188,7 +188,7 @@ def test_user_message_share_and_legacy_config_compat() -> None:
 
 def test_resolve_transfer_strm_paths_rules_and_fallback() -> None:
     """整理历史桥接应优先通过本地+MV 规则微秒级换算，未命中项走 /strm/records 短缓存兜底。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -256,7 +256,7 @@ def test_resolve_transfer_strm_paths_rules_and_fallback() -> None:
     fake_client.strm_records.assert_called_once()
 
     # 同 mp_prefix 本地规则未填 mv_strm_prefix 时，自动用 MediaVault 监控规则的 strm_dir 补齐
-    plugin2 = MediaVaultBridge()
+    plugin2 = MuvyoBridge()
     plugin2.init_plugin(
         {
             "enabled": True,
@@ -298,7 +298,7 @@ def test_resolve_transfer_strm_paths_rules_and_fallback() -> None:
 
 def test_upload_retry_pauses_on_cloud_guard_risk_and_recovers() -> None:
     """CloudGuard 风控熔断时自动重试巡检应暂停并推送去重告警，恢复后恢复重试。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -344,7 +344,7 @@ def test_p0_api_endpoints_queue_health_browse_and_admin_guard() -> None:
     import inspect
     from app.db.user_oper import get_current_admin
 
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -462,7 +462,7 @@ def test_offline_url_extraction_hash_and_cloud_strm_mapping() -> None:
 
 def test_offline_download_api_message_watch_and_post_strm_linkage() -> None:
     """离线下载应支持网页/消息提交、完成追踪后自动通知并按映射触发增量 STRM，及 CloudGuard 解除熔断与安全监控同步。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -611,7 +611,7 @@ def test_concurrency_guards_prevent_duplicate_organize_and_strm() -> None:
     assert find_cloud_move_source_rule("/media/Anime", mv_cfg) is None
 
     # 4. MV 忙碌时：自动巡检跳过清锁重传；中转目录拦截 strm_generate
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -694,7 +694,7 @@ def test_neo_cloud_transfer_path_guards_and_external_baseline() -> None:
 
 def test_offline_completion_triggers_neo_u115_transfer_with_retry_and_cleanup() -> None:
     """离线完成后按 file_id/路径定位、支持延迟重试、调用 NEO 115 秒移并清理空目录且跳过源目录 STRM。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -900,7 +900,7 @@ def test_mv_cloud_proxy_transfer_renames_moves_subtitles_and_generates_strm() ->
         == "示例番剧 - S01E01.sc.ass"
     )
 
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -1128,7 +1128,7 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
     assert "目录：/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01" in notice["text"]
     assert "[Sakurato] Nijuuseiki Denki Mokuroku [05].mkv" in notice["text"]
 
-    # 1) 单作品全成功 Rich HTML 协议与排版校验：目录嵌在主表末行 <code> 内、无折叠块、任务按 E05→E06→E07 升序展开
+    # 1) 单作品全成功 Rich HTML 协议与排版校验：目录嵌在主表末行 <code> 内、任务表折叠在 <details> 且按 E05→E06→E07 升序
     rich_html = notice.get("telegram_rich_html") or ""
     errors, warnings = validate_telegram_rich_html(rich_html)
     assert errors == [], f"Rich HTML 校验失败: {errors}"
@@ -1140,7 +1140,8 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
         rich_html=rich_html,
     )
     html = rich_payload.get("html") or ""
-    assert "<details" not in html
+    assert "<details><summary>任务明细（3 项）</summary><table" in html
+    assert "<i>" not in html and "<em>" not in html
     assert "<code>/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01</code>" in html
     assert "https://image.tmdb.org/t/p/w780/backdrop.jpg" in html
     assert html.index("S01E05") < html.index("S01E06") < html.index("S01E07")
@@ -1164,10 +1165,10 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
     assert "3 成功 · 1 失败" in p_html
     assert "[Sakurato] Nijuuseiki Denki Mokuroku [04].mkv" in p_html
     assert "目录读取超时" in p_html
-    assert "<details" not in p_html
+    assert "<details><summary>任务明细（4 项）</summary><table" in p_html
     assert "<footer>" in p_html
 
-    # 3) 全部识别失败离线完成（如图 1 场景）：/BT 包 <code> 不变蓝、状态去重聚合、任务 01..08 顺序全展开
+    # 3) 全部识别失败离线完成（如图 1 场景）：/BT 包 <code> 不变蓝、状态去重聚合、任务 01..08 顺序收进折叠表格
     raw_tasks = [
         {
             "info_hash": f"ih_{i}",
@@ -1194,7 +1195,7 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
     u_html = unmatched_notice["telegram_rich_html"]
     u_errs, u_warns = validate_telegram_rich_html(u_html)
     assert u_errs == [] and u_warns == []
-    assert "<details" not in u_html
+    assert "<details><summary>任务明细（8 项）</summary><table" in u_html
     assert "<code>/BT</code>" in u_html
     assert "8 项未识别媒体信息" in u_html
     # 按自然序 01 -> 08 排列且全部 8 条完整展示
@@ -1214,7 +1215,7 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
 
 def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() -> None:
     """批量指定 TMDB ID 整理多集时应透传 override_tmdbid、仅触发 1 次目标目录 STRM 并落盘整理状态。"""
-    plugin = MediaVaultBridge()
+    plugin = MuvyoBridge()
     plugin.init_plugin(
         {
             "enabled": True,
@@ -1323,3 +1324,75 @@ def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() ->
     assert prev_res.success is True
     assert len(prev_res.data["sent_titles"]) == 2
     assert plugin._send_notice.call_count == 2
+
+
+def test_muvyobridge_auto_migrates_legacy_mediavaultbridge_config_and_data() -> None:
+    """首次从旧插件 ID (MediaVaultBridge) 切换到 MuvyoBridge 时应自动继承配置与运行记录。"""
+    plugin = MuvyoBridge()
+    # 先写入旧插件 ID 下的配置与持久化数据
+    plugin.update_config(
+        {
+            "enabled": True,
+            "mv_url": "http://192.168.2.110:7811",
+            "mv_api_key": "legacy-secret-key",
+            "default_storage": "115-default",
+        },
+        plugin_id="MediaVaultBridge",
+    )
+    plugin.save_data(
+        "offline_transfer_records",
+        {"ih_old": {"status": "ok", "target_path": "/media/Anime/Demo"}},
+        plugin_id="MediaVaultBridge",
+    )
+    # 清除新插件数据以模拟首次安装
+    plugin.del_data("legacy_migrated")
+    plugin.del_data("offline_transfer_records")
+
+    plugin.init_plugin(None)
+    assert plugin.get_state() is True
+    assert plugin._config["mv_url"] == "http://192.168.2.110:7811"
+    assert plugin._config["mv_api_key"] == "legacy-secret-key"
+    assert plugin.get_data("offline_transfer_records")["ih_old"]["status"] == "ok"
+    assert plugin.get_data("legacy_migrated") is True
+
+
+def test_offline_overview_caches_remote_calls_and_overlays_live_transfer_status() -> None:
+    """api_offline_overview 应命中 20s 缓存避免重复打远端，但始终实时叠加最新整理状态，并在 force=True 或写操作后失效。"""
+    plugin = MuvyoBridge()
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "mv_url": "http://192.168.2.110:7811",
+            "mv_api_key": "test-key",
+            "default_storage": "115-default",
+        }
+    )
+    fake_client = MagicMock()
+    fake_client.is_configured.return_value = True
+    fake_client.offline_routes.return_value = {"drives": [{"slug": "115-default", "is_default": True}]}
+    fake_client.offline_tasks.return_value = {
+        "tasks": [{"info_hash": "ih_cache_1", "name": "Demo.mkv", "status": 2}],
+        "total": 1,
+        "page": 1,
+        "page_count": 1,
+    }
+    fake_client.offline_quota.return_value = {"surplus": 100, "count": 1000}
+    fake_client.share_drives.return_value = {"drives": []}
+    plugin._build_client = MagicMock(return_value=fake_client)
+
+    r1 = plugin.api_offline_overview(storage="115-default", page=1)
+    assert r1.success is True
+    assert fake_client.offline_tasks.call_count == 1
+    assert "neo_transfer" not in r1.data["tasks"][0]
+
+    # 更新本地整理状态后再次调用：命中缓存不重打远端，但返回结果已实时叠加最新 neo_transfer
+    plugin._save_offline_transfer_record("ih_cache_1", status="ok", message="已入库", target_path="/media/Demo")
+    r2 = plugin.api_offline_overview(storage="115-default", page=1)
+    assert r2.success is True
+    assert fake_client.offline_tasks.call_count == 1
+    assert r2.data["tasks"][0]["neo_transfer"]["status"] == "ok"
+
+    # force=True 强制击穿缓存重拉远端
+    r3 = plugin.api_offline_overview(storage="115-default", page=1, force=True)
+    assert r3.success is True
+    assert fake_client.offline_tasks.call_count == 2

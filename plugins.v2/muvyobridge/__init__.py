@@ -18,8 +18,8 @@ from app.db.models.user import User
 from app.db.user_oper import get_current_admin
 from app.log import logger
 from app.plugins import _PluginBase
-from app.plugins.mediavaultbridge.client import MediaVaultClient, MediaVaultError
-from app.plugins.mediavaultbridge.engine import (
+from app.plugins.muvyobridge.client import MuvyoClient, MuvyoError
+from app.plugins.muvyobridge.engine import (
     DEFAULT_SKIP_RETRY_KEYWORDS,
     PathMappingRule,
     build_offline_task_candidate_paths,
@@ -50,6 +50,16 @@ MAX_LOG_ENTRIES = 200
 MAX_TRACKER_ENTRIES = 500
 MAX_OFFLINE_TRACKER_ENTRIES = 200
 MAX_NEO_TRANSFER_LOCATE_RETRIES = 3
+LEGACY_PLUGIN_ID = "MediaVaultBridge"
+_LEGACY_DATA_KEYS = (
+    "logs",
+    "retry_tracker",
+    "offline_tracker",
+    "offline_external_seen",
+    "offline_transfer_records",
+    "notified_manual_ids",
+    "cloud_guard_alerted",
+)
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -122,7 +132,7 @@ def _now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-class MediaVaultBridge(_PluginBase):
+class MuvyoBridge(_PluginBase):
     """联动 Muvyo 的综合管家插件。"""
 
     plugin_name = "Muvyo 联动管家"
@@ -131,11 +141,11 @@ class MediaVaultBridge(_PluginBase):
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.8.3"
+    plugin_version = "2.0.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
-    plugin_config_prefix = "mediavaultbridge_"
+    plugin_config_prefix = "muvyobridge_"
     plugin_order = 25
     auth_level = 1
 
@@ -150,16 +160,67 @@ class MediaVaultBridge(_PluginBase):
         self._mv_monitor_config_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
         self._mv_rules_cache: Tuple[float, List[PathMappingRule]] = (0.0, [])
         self._strm_lookup_cache: Dict[str, Tuple[float, Optional[Dict[str, str]]]] = {}
+        self._offline_overview_cache: Dict[Tuple[str, int], Tuple[float, Dict[str, Any]]] = {}
+        self._offline_static_cache: Dict[str, Tuple[float, Any]] = {}
+        self._share_records_cache: Dict[Tuple[int, int], Tuple[float, Any]] = {}
+
+    def _invalidate_offline_cache(self, clear_static: bool = False) -> None:
+        """写操作或巡检状态变更后即时失效离线概览与配额缓存。"""
+        self._offline_overview_cache.clear()
+        if clear_static:
+            self._offline_static_cache.clear()
+        else:
+            for k in list(self._offline_static_cache.keys()):
+                if k.startswith("quota:"):
+                    self._offline_static_cache.pop(k, None)
+
+    def _invalidate_share_cache(self) -> None:
+        """分享转存或删记录后失效转存历史缓存。"""
+        self._share_records_cache.clear()
+
+    def _migrate_legacy_state_if_needed(self, config: Optional[dict]) -> Optional[dict]:
+        """首次从旧插件 ID (MediaVaultBridge) 切换时自动继承配置与运行状态，避免重新填写。"""
+        effective_cfg = config
+        if not isinstance(config, dict) or not config:
+            try:
+                legacy_cfg = self.get_config(plugin_id=LEGACY_PLUGIN_ID)
+                if isinstance(legacy_cfg, dict) and legacy_cfg:
+                    effective_cfg = legacy_cfg
+                    self.update_config(self._merge_config(legacy_cfg))
+                    logger.info("[MuvyoBridge] 已自动继承旧插件 MediaVaultBridge 的配置")
+            except Exception as err:
+                logger.debug(f"[MuvyoBridge] 检查旧插件配置跳过: {err}")
+
+        try:
+            if not self.get_data("legacy_migrated"):
+                migrated_any = False
+                for key in _LEGACY_DATA_KEYS:
+                    if self.get_data(key) is not None:
+                        continue
+                    old_val = self.get_data(key, plugin_id=LEGACY_PLUGIN_ID)
+                    if old_val is not None:
+                        self.save_data(key, old_val)
+                        migrated_any = True
+                self.save_data("legacy_migrated", True)
+                if migrated_any:
+                    logger.info("[MuvyoBridge] 已自动迁移旧插件 MediaVaultBridge 的历史记录与追踪状态")
+        except Exception as err:
+            logger.debug(f"[MuvyoBridge] 迁移旧插件数据跳过: {err}")
+
+        return effective_cfg
 
     def init_plugin(self, config: dict = None) -> None:
         """合并并规范化插件配置，重建运行状态。"""
         self.stop_service()
-        merged = self._merge_config(config)
+        effective_cfg = self._migrate_legacy_state_if_needed(config)
+        merged = self._merge_config(effective_cfg)
         self._config = merged
         self._enabled = bool(merged.get("enabled", False))
         self._mv_monitor_config_cache = (0.0, {})
         self._mv_rules_cache = (0.0, [])
         self._strm_lookup_cache.clear()
+        self._invalidate_offline_cache(clear_static=True)
+        self._invalidate_share_cache()
 
     def _merge_config(self, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """将外部配置与默认配置深度合并并清洗字段类型。"""
@@ -278,9 +339,9 @@ class MediaVaultBridge(_PluginBase):
         mv_url: Optional[str] = None,
         mv_api_key: Optional[str] = None,
         timeout: Optional[int] = None,
-    ) -> MediaVaultClient:
+    ) -> MuvyoClient:
         """基于当前配置或临时参数创建 MediaVault 客户端。"""
-        return MediaVaultClient(
+        return MuvyoClient(
             base_url=mv_url if mv_url is not None else self._config.get("mv_url", ""),
             api_key=mv_api_key if mv_api_key is not None else self._config.get("mv_api_key", ""),
             timeout=timeout if timeout is not None else int(self._config.get("timeout", 20)),
@@ -349,11 +410,11 @@ class MediaVaultBridge(_PluginBase):
             try:
                 trigger = CronTrigger.from_crontab(cron)
             except Exception as err:
-                logger.warning(f"[MediaVaultBridge] 无效的定时表达式 {cron!r}，回退默认每 15 分钟: {err}")
+                logger.warning(f"[MuvyoBridge] 无效的定时表达式 {cron!r}，回退默认每 15 分钟: {err}")
                 trigger = CronTrigger.from_crontab("*/15 * * * *")
             services.append(
                 {
-                    "id": "mediavault_upload_retry",
+                    "id": "muvyo_upload_retry",
                     "name": "Muvyo 115 上传失败巡检与重试",
                     "trigger": trigger,
                     "func": self.run_upload_retry_cycle,
@@ -364,7 +425,7 @@ class MediaVaultBridge(_PluginBase):
         if od.get("enabled") and od.get("watch_completion", True):
             services.append(
                 {
-                    "id": "mediavault_offline_watch",
+                    "id": "muvyo_offline_watch",
                     "name": "Muvyo 离线任务完成追踪与联动",
                     "trigger": CronTrigger.from_crontab("*/1 * * * *"),
                     "func": self.run_offline_watch_cycle,
@@ -391,6 +452,8 @@ class MediaVaultBridge(_PluginBase):
             self._fastcheck_timer = None
         self._mv_monitor_config_cache = (0.0, {})
         self._mv_rules_cache = (0.0, [])
+        self._invalidate_offline_cache(clear_static=True)
+        self._invalidate_share_cache()
 
     # ── 日志与持久化状态 ───────────────────────────────────────────────────────
 
@@ -417,6 +480,13 @@ class MediaVaultBridge(_PluginBase):
             },
         )
         self.save_data("logs", logs[:MAX_LOG_ENTRIES])
+        log_msg = f"[MuvyoBridge] [{category}] {summary}" + (f" | {detail[:300]}" if detail else "")
+        if status == "error":
+            logger.error(log_msg)
+        elif status == "warning":
+            logger.warning(log_msg)
+        else:
+            logger.info(log_msg)
 
     def _get_retry_tracker(self) -> Dict[str, Dict[str, Any]]:
         """读取失败上传事件的自动重试计数与冷却状态。"""
@@ -518,7 +588,7 @@ class MediaVaultBridge(_PluginBase):
             try:
                 self.run_offline_watch_cycle(source="fastcheck")
             except Exception as err:
-                logger.debug(f"[MediaVaultBridge] 提交后快检异常: {err}")
+                logger.debug(f"[MuvyoBridge] 提交后快检异常: {err}")
 
         timer = threading.Timer(max(1.0, float(delay_seconds)), _run)
         timer.daemon = True
@@ -552,7 +622,7 @@ class MediaVaultBridge(_PluginBase):
 
     def _locate_mv_cloud_offline_entry(
         self,
-        client: MediaVaultClient,
+        client: MuvyoClient,
         task: Dict[str, Any],
         default_wp_path: str,
         storage: str,
@@ -580,7 +650,7 @@ class MediaVaultBridge(_PluginBase):
                     if isinstance(dir_entries_cache, dict):
                         dir_entries_cache[dir_path] = entries
                 except Exception as err:
-                    logger.debug(f"[MediaVaultBridge] 浏览 MV 115 目录失败 ({dir_path}): {err}")
+                    logger.debug(f"[MuvyoBridge] 浏览 MV 115 目录失败 ({dir_path}): {err}")
                     return None
             if want_fid:
                 for entry in entries:
@@ -618,7 +688,7 @@ class MediaVaultBridge(_PluginBase):
 
     def _collect_mv_cloud_files(
         self,
-        client: MediaVaultClient,
+        client: MuvyoClient,
         root_entry: Dict[str, Any],
         storage: str,
         max_depth: int = 6,
@@ -643,7 +713,7 @@ class MediaVaultBridge(_PluginBase):
                     if attempt == 0:
                         time.sleep(1.5)
                         continue
-                    logger.warning(f"[MediaVaultBridge] 遍历 115 任务子目录失败 ({dir_path}): {err}")
+                    logger.warning(f"[MuvyoBridge] 遍历 115 任务子目录失败 ({dir_path}): {err}")
                     return
             entries = self._extract_mv_cloud_entries(browsed)
             if isinstance(existing_names_cache, dict):
@@ -797,7 +867,7 @@ class MediaVaultBridge(_PluginBase):
                         storage=storage,
                     )
                 except Exception as err:
-                    logger.debug(f"[MediaVaultBridge] 计算 MP 目录映射失败: {err}")
+                    logger.debug(f"[MuvyoBridge] 计算 MP 目录映射失败: {err}")
 
         if not cloud_category_base:
             fallback_root = explicit_target_dir or (
@@ -902,12 +972,12 @@ class MediaVaultBridge(_PluginBase):
                 transferinfo=tinfo,
             )
         except Exception as err:
-            logger.debug(f"[MediaVaultBridge] 写入云端整理历史失败（已忽略）: {err}")
+            logger.debug(f"[MuvyoBridge] 写入云端整理历史失败（已忽略）: {err}")
 
     def _transfer_task_via_mv_cloud(
         self,
         task: Dict[str, Any],
-        client: MediaVaultClient,
+        client: MuvyoClient,
         target_path_override: str = "",
         source_label: str = "离线完成",
         override_tmdbid: Optional[int] = None,
@@ -952,6 +1022,11 @@ class MediaVaultBridge(_PluginBase):
         )
         if not root_entry:
             msg = f"暂未在 115[{task_storage}] 找到离线产物（任务={task_label}，目录={default_wp or '未指定'}）"
+            if source_label != "离线完成":
+                self._append_log("offline_download", "warning", f"{source_label}未定位到 115 离线文件", msg)
+                task_hash = str(task.get("info_hash") or "").strip().lower()
+                if task_hash:
+                    self._save_offline_transfer_record(info_hash=task_hash, status="failed", message=msg)
             return {
                 "status": "not_found",
                 "message": msg,
@@ -964,6 +1039,9 @@ class MediaVaultBridge(_PluginBase):
             ok_paths, path_err = validate_neo_cloud_transfer_paths(root_path, explicit_target)
             if not ok_paths:
                 self._append_log("offline_download", "warning", f"{source_label}拦截非法整理路径", path_err)
+                task_hash = str(task.get("info_hash") or "").strip().lower()
+                if task_hash:
+                    self._save_offline_transfer_record(info_hash=task_hash, status="failed", message=path_err)
                 return {
                     "status": "error",
                     "message": path_err,
@@ -1011,6 +1089,9 @@ class MediaVaultBridge(_PluginBase):
         if total_videos == 0:
             msg = f"离线任务 {task_label} 内未找到可整理的视频文件"
             self._append_log("offline_download", "warning", f"{source_label}{msg}", root_path)
+            task_hash = str(task.get("info_hash") or "").strip().lower()
+            if task_hash:
+                self._save_offline_transfer_record(info_hash=task_hash, status="failed", message=msg)
             return {
                 "status": "error",
                 "message": msg,
@@ -1211,7 +1292,7 @@ class MediaVaultBridge(_PluginBase):
                             used_sub_ids.add(s_fid)
                             sub_moved_count += 1
                     except Exception as err:
-                        logger.debug(f"[MediaVaultBridge] 伴随字幕搬移失败 ({s_name}): {err}")
+                        logger.debug(f"[MuvyoBridge] 伴随字幕搬移失败 ({s_name}): {err}")
 
         # 全部成功且为 move 模式时清理已变空的任务子目录（绝不删除离线根目录）
         cleaned_empty_dir = False
@@ -1241,7 +1322,7 @@ class MediaVaultBridge(_PluginBase):
                     client.delete_115([root_fid], storage=task_storage, delete_strm=False)
                     cleaned_empty_dir = True
             except Exception as err:
-                logger.debug(f"[MediaVaultBridge] 清理空 115 离线目录失败 ({root_path}): {err}")
+                logger.debug(f"[MuvyoBridge] 清理空 115 离线目录失败 ({root_path}): {err}")
 
         # 整理落盘后精准触发单作品目录 STRM 生成（批量模式由调用方合并去重后统一触发）
         strm_notes: List[str] = []
@@ -1324,7 +1405,7 @@ class MediaVaultBridge(_PluginBase):
 
     def _resolve_mv_offline_default_path(
         self,
-        client: MediaVaultClient,
+        client: MuvyoClient,
         storage: str = "",
     ) -> str:
         """解析指定云盘的离线保存目录（优先插件配置，其次查询 MediaVault 默认离线路径）。"""
@@ -1353,7 +1434,7 @@ class MediaVaultBridge(_PluginBase):
                 if isinstance(matched, dict):
                     return normalize_posix_path(str(matched.get("cloud_download_default_path") or ""))
         except Exception as err:
-            logger.debug(f"[MediaVaultBridge] 查询 MediaVault 默认离线路径失败: {err}")
+            logger.debug(f"[MuvyoBridge] 查询 MediaVault 默认离线路径失败: {err}")
         return ""
 
     def _locate_neo_offline_fileitem(
@@ -1378,7 +1459,7 @@ class MediaVaultBridge(_PluginBase):
             try:
                 item = storage_chain.get_file_item(storage=neo_storage, path=Path(cand))
             except Exception as err:
-                logger.debug(f"[MediaVaultBridge] 查询 115 路径失败 ({cand}): {err}")
+                logger.debug(f"[MuvyoBridge] 查询 115 路径失败 ({cand}): {err}")
                 item = None
             if item:
                 return item, parent_dir
@@ -1392,7 +1473,7 @@ class MediaVaultBridge(_PluginBase):
                 return None, parent_dir
             children = storage_chain.list_files(parent_item) or []
         except Exception as err:
-            logger.debug(f"[MediaVaultBridge] 列举 115 离线父目录失败 ({parent_dir}): {err}")
+            logger.debug(f"[MuvyoBridge] 列举 115 离线父目录失败 ({parent_dir}): {err}")
             return None, parent_dir
 
         want_fid = str(task.get("file_id") or "").strip()
@@ -1420,7 +1501,7 @@ class MediaVaultBridge(_PluginBase):
     def _trigger_neo_cloud_transfer_for_task(
         self,
         task: Dict[str, Any],
-        client: MediaVaultClient,
+        client: MuvyoClient,
         target_path_override: str = "",
         source_label: str = "离线完成",
         override_tmdbid: Optional[int] = None,
@@ -1549,7 +1630,7 @@ class MediaVaultBridge(_PluginBase):
                 if isinstance(remaining, list) and len(remaining) == 0:
                     cleaned_empty_dir = bool(storage_chain.delete_file(src_item))
             except Exception as err:
-                logger.debug(f"[MediaVaultBridge] 清理空离线目录失败 ({src_path}): {err}")
+                logger.debug(f"[MuvyoBridge] 清理空离线目录失败 ({src_path}): {err}")
 
         summary = f"{source_label}已由 NEO 云端整理至 {target_dir}"
         detail = (
@@ -1577,7 +1658,7 @@ class MediaVaultBridge(_PluginBase):
 
     def _trigger_cloud_dir_post_actions(
         self,
-        client: MediaVaultClient,
+        client: MuvyoClient,
         cloud_dir: str,
         storage: str,
         trigger_strm: bool = False,
@@ -1657,11 +1738,11 @@ class MediaVaultBridge(_PluginBase):
         """提取并提交离线下载链接，同时登记可追踪的磁力任务 hash。"""
         client = self._build_client()
         if not client.is_configured():
-            raise MediaVaultError("请先配置 Muvyo 地址与 API Key")
+            raise MuvyoError("请先配置 Muvyo 地址与 API Key")
 
         urls = extract_offline_urls(raw_text, include_http=include_http)
         if not urls:
-            raise MediaVaultError("未识别到有效的磁力、电驴或直链离线下载地址")
+            raise MuvyoError("未识别到有效的磁力、电驴或直链离线下载地址")
 
         od = self._config.get("offline_download") or {}
         target_storage = self._resolve_offline_storage(storage)
@@ -1704,6 +1785,8 @@ class MediaVaultBridge(_PluginBase):
             if tracked_count:
                 self._save_offline_tracker(tracker)
                 self._schedule_fast_offline_watch(delay_seconds=12.0)
+
+        self._invalidate_offline_cache()
 
         summary = f"提交 {len(urls)} 条离线下载任务（{target_storage}）"
         detail = f"来源={source}；目录={target_path or '默认离线目录'}；首个链接={urls[0][:120]}"
@@ -1760,7 +1843,7 @@ class MediaVaultBridge(_PluginBase):
                     if not isinstance(tasks, list):
                         tasks = []
                 except Exception as err:
-                    logger.debug(f"[MediaVaultBridge] 轮询离线任务失败({storage}): {err}")
+                    logger.debug(f"[MuvyoBridge] 轮询离线任务失败({storage}): {err}")
                     next_tracker.update(sub_tracker)
                     continue
 
@@ -1787,7 +1870,7 @@ class MediaVaultBridge(_PluginBase):
                             if wp_cid:
                                 allowed_wp_ids = {wp_cid}
                         except Exception as err:
-                            logger.debug(f"[MediaVaultBridge] 解析监控离线目录 CID 失败 ({default_wp}): {err}")
+                            logger.debug(f"[MuvyoBridge] 解析监控离线目录 CID 失败 ({default_wp}): {err}")
                     ext_diff = diff_external_offline_tasks(
                         tasks=tasks,
                         seen_hashes=ext_seen_hashes,
@@ -1945,6 +2028,9 @@ class MediaVaultBridge(_PluginBase):
             if ext_dirty:
                 self._save_offline_external_seen(ext_initialized, ext_seen_hashes)
 
+            if final_completed or failed_all:
+                self._invalidate_offline_cache()
+
             if final_completed:
                 if od.get("trigger_strm_after") or od.get("trigger_scrape_after"):
                     seen_dirs = set()
@@ -2047,7 +2133,7 @@ class MediaVaultBridge(_PluginBase):
                     kwargs["telegram_rich_html"] = telegram_rich_html
             self.post_message(**kwargs)
         except Exception as err:
-            logger.warning(f"[MediaVaultBridge] 发送通知失败: {err}")
+            logger.warning(f"[MuvyoBridge] 发送通知失败: {err}")
 
     # ── 核心业务：115 上传失败巡检与自动重试 ───────────────────────────────────
 
@@ -2103,7 +2189,7 @@ class MediaVaultBridge(_PluginBase):
                             "自动重试巡检已恢复",
                         )
                 except Exception as guard_err:
-                    logger.debug(f"[MediaVaultBridge] 读取 CloudGuard 概览跳过: {guard_err}")
+                    logger.debug(f"[MuvyoBridge] 读取 CloudGuard 概览跳过: {guard_err}")
 
             res = client.monitor_events(status="failed", page=1, page_size=100)
             items = res.get("items") if isinstance(res, dict) else []
@@ -2224,7 +2310,7 @@ class MediaVaultBridge(_PluginBase):
                 "skipped_clear_busy": skipped_clear_busy,
             }
         except Exception as err:
-            logger.error(f"[MediaVaultBridge] 上传失败巡检异常: {err}")
+            logger.error(f"[MuvyoBridge] 上传失败巡检异常: {err}")
             self._append_log("upload_retry", "error", "115 上传失败巡检异常", str(err))
             return {"success": False, "message": str(err)}
         finally:
@@ -2378,7 +2464,7 @@ class MediaVaultBridge(_PluginBase):
 
     def _get_cached_monitor_config(
         self,
-        client: Optional[MediaVaultClient] = None,
+        client: Optional[MuvyoClient] = None,
         ttl_seconds: float = 300.0,
     ) -> Dict[str, Any]:
         """带短缓存读取 MediaVault /monitor/config，供规则映射与防重同步共用。"""
@@ -2397,7 +2483,7 @@ class MediaVaultBridge(_PluginBase):
                 self._mv_monitor_config_cache = (now_ts, mc)
                 return mc
         except Exception as err:
-            logger.debug(f"[MediaVaultBridge] 拉取 MediaVault 监控配置失败: {err}")
+            logger.debug(f"[MuvyoBridge] 拉取 MediaVault 监控配置失败: {err}")
         self._mv_monitor_config_cache = (now_ts, {})
         return {}
 
@@ -2520,7 +2606,7 @@ class MediaVaultBridge(_PluginBase):
                 if matched_entry:
                     resolved[item_key] = dict(matched_entry)
             except Exception as err:
-                logger.debug(f"[MediaVaultBridge] 兜底检索 STRM 记录失败({stem}): {err}")
+                logger.debug(f"[MuvyoBridge] 兜底检索 STRM 记录失败({stem}): {err}")
                 break
 
         return resolved
@@ -3251,6 +3337,7 @@ class MediaVaultBridge(_PluginBase):
                 f"前端转存 115 分享链接成功{note}",
                 f"{share_url or share_code} -> {target_path or '默认目录'}",
             )
+            self._invalidate_share_cache()
             return schemas.Response(success=True, message=f"已提交 115 分享转存{note}", data=data)
         except Exception as err:
             self._append_log("share_transfer", "error", "前端转存 115 分享链接失败", str(err))
@@ -3260,14 +3347,22 @@ class MediaVaultBridge(_PluginBase):
         self,
         page: int = 1,
         page_size: int = 20,
+        force: bool = False,
         _: User = Depends(get_current_admin),
     ) -> schemas.Response:
-        """查询 MediaVault 最近 115 分享转存记录。"""
+        """查询 Muvyo 最近 115 分享转存记录（内置 30 秒短缓存，force=true 时强制拉取）。"""
         client = self._build_client()
         if not client.is_configured():
             return schemas.Response(success=True, data={"items": []})
+        cache_key = (int(page or 1), int(page_size or 20))
+        now = time.time()
+        if not force:
+            cached = self._share_records_cache.get(cache_key)
+            if cached and (now - cached[0]) < 30.0:
+                return schemas.Response(success=True, data=cached[1])
         try:
             data = client.share_records(page=page, page_size=page_size)
+            self._share_records_cache[cache_key] = (now, data)
             return schemas.Response(success=True, data=data)
         except Exception as err:
             return schemas.Response(success=False, message=str(err))
@@ -3283,23 +3378,57 @@ class MediaVaultBridge(_PluginBase):
             return schemas.Response(success=False, message="缺少记录 ID")
         try:
             res = self._build_client().share_delete_record(record_id)
+            self._invalidate_share_cache()
             return schemas.Response(success=True, message="已删除该转存记录", data=res)
         except Exception as err:
             return schemas.Response(success=False, message=str(err))
 
     # ── 离线下载 REST API ─────────────────────────────────────────────────────
 
+    def _apply_transfer_records_to_overview(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """将最新的本地整理状态实时叠加到离线概览任务列表，避免缓存命中时展示旧整理状态。"""
+        transfer_records = self._get_offline_transfer_records()
+        raw_tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
+        enriched_tasks: List[Dict[str, Any]] = []
+        for t in raw_tasks:
+            if not isinstance(t, dict):
+                continue
+            base_task = {k: v for k, v in t.items() if k != "neo_transfer"}
+            ih = str(base_task.get("info_hash") or "").strip().lower()
+            rec = transfer_records.get(ih) if ih else None
+            enriched_tasks.append({**base_task, "neo_transfer": rec} if rec else base_task)
+        summary = summarize_offline_tasks(enriched_tasks)
+        summary["transfer_failed"] = sum(
+            1
+            for t in enriched_tasks
+            if isinstance(t.get("neo_transfer"), dict) and t["neo_transfer"].get("status") == "failed"
+        )
+        return {**payload, "tasks": enriched_tasks, "summary": summary}
+
     def api_offline_overview(
         self,
         storage: str = "",
         page: int = 1,
+        force: bool = False,
         _: User = Depends(get_current_admin),
     ) -> schemas.Response:
-        """聚合指定云盘的离线通道、配额、BT 桥接状态与任务列表。"""
+        """聚合指定云盘的离线通道、配额、BT 桥接状态与任务列表（分层短缓存，force=true 实时刷新）。"""
         client = self._build_client()
         if not client.is_configured():
             return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
         target_storage = self._resolve_offline_storage(storage)
+        page_num = max(1, int(page or 1))
+        cache_key = (target_storage, page_num)
+        now = time.time()
+
+        if not force:
+            cached_overview = self._offline_overview_cache.get(cache_key)
+            if cached_overview and (now - cached_overview[0]) < 20.0:
+                return schemas.Response(
+                    success=True,
+                    data=self._apply_transfer_records_to_overview(cached_overview[1]),
+                )
+
         errors: List[str] = []
 
         def _safe_call(label: str, fn) -> Tuple[Any, Optional[str]]:
@@ -3308,11 +3437,31 @@ class MediaVaultBridge(_PluginBase):
             except Exception as err:
                 return {}, f"{label}: {err}"
 
+        def _cached_static(s_key: str, ttl: float, label: str, fn) -> Tuple[Any, Optional[str]]:
+            if not force:
+                hit = self._offline_static_cache.get(s_key)
+                if hit and (now - hit[0]) < ttl:
+                    return hit[1], None
+            val, err = _safe_call(label, fn)
+            if err is None and isinstance(val, dict):
+                self._offline_static_cache[s_key] = (now, val)
+            return val, err
+
         with ThreadPoolExecutor(max_workers=4) as pool:
-            f_routes = pool.submit(_safe_call, "离线通道", client.offline_routes)
-            f_tasks = pool.submit(_safe_call, "离线任务", lambda: client.offline_tasks(storage=target_storage, page=page))
-            f_quota = pool.submit(_safe_call, "离线配额", lambda: client.offline_quota(storage=target_storage))
-            f_share_drives = pool.submit(_safe_call, "分享网盘", client.share_drives)
+            f_routes = pool.submit(_cached_static, "routes", 180.0, "离线通道", client.offline_routes)
+            f_tasks = pool.submit(
+                _safe_call,
+                "离线任务",
+                lambda: client.offline_tasks(storage=target_storage, page=page_num),
+            )
+            f_quota = pool.submit(
+                _cached_static,
+                f"quota:{target_storage}",
+                45.0,
+                "离线配额",
+                lambda: client.offline_quota(storage=target_storage),
+            )
+            f_share_drives = pool.submit(_cached_static, "share_drives", 180.0, "分享网盘", client.share_drives)
 
             routes_data, err1 = f_routes.result()
             tasks_data, err2 = f_tasks.result()
@@ -3335,45 +3484,35 @@ class MediaVaultBridge(_PluginBase):
         tasks_list = (
             tasks_data.get("tasks") if isinstance(tasks_data, dict) and isinstance(tasks_data.get("tasks"), list) else []
         )
-        transfer_records = self._get_offline_transfer_records()
-        enriched_tasks: List[Dict[str, Any]] = []
-        for t in tasks_list:
-            if not isinstance(t, dict):
-                continue
-            ih = str(t.get("info_hash") or "").strip().lower()
-            rec = transfer_records.get(ih) if ih else None
-            enriched_tasks.append({**t, "neo_transfer": rec} if rec else t)
-        summary = summarize_offline_tasks(enriched_tasks)
-        summary["transfer_failed"] = sum(
-            1 for t in enriched_tasks if isinstance(t.get("neo_transfer"), dict) and t["neo_transfer"].get("status") == "failed"
-        )
-        return schemas.Response(
-            success=True,
-            data={
-                "storage": target_storage,
-                "route": (current_drive or {}).get("route") or "native",
-                "drive_type": (current_drive or {}).get("type") or "115",
-                "default_path": (
-                    (self._config.get("offline_download") or {}).get("default_target_path")
-                    or (current_drive or {}).get("cloud_download_default_path")
-                    or ""
-                ),
-                "routes": route_drives,
-                "bt_downloader": routes_data.get("bt_downloader") if isinstance(routes_data, dict) else {},
-                "share_drives": (
-                    share_drives_data.get("drives")
-                    if isinstance(share_drives_data, dict) and isinstance(share_drives_data.get("drives"), list)
-                    else []
-                ),
-                "quota": quota_data if isinstance(quota_data, dict) else {},
-                "tasks": enriched_tasks,
-                "total": int(tasks_data.get("total") or summary["total"]) if isinstance(tasks_data, dict) else summary["total"],
-                "page": int(tasks_data.get("page") or page) if isinstance(tasks_data, dict) else page,
-                "page_count": int(tasks_data.get("page_count") or 1) if isinstance(tasks_data, dict) else 1,
-                "summary": summary,
-                "errors": errors,
-            },
-        )
+        base_payload: Dict[str, Any] = {
+            "storage": target_storage,
+            "route": (current_drive or {}).get("route") or "native",
+            "drive_type": (current_drive or {}).get("type") or "115",
+            "default_path": (
+                (self._config.get("offline_download") or {}).get("default_target_path")
+                or (current_drive or {}).get("cloud_download_default_path")
+                or ""
+            ),
+            "routes": route_drives,
+            "bt_downloader": routes_data.get("bt_downloader") if isinstance(routes_data, dict) else {},
+            "share_drives": (
+                share_drives_data.get("drives")
+                if isinstance(share_drives_data, dict) and isinstance(share_drives_data.get("drives"), list)
+                else []
+            ),
+            "quota": quota_data if isinstance(quota_data, dict) else {},
+            "tasks": tasks_list,
+            "total": int(tasks_data.get("total") or len(tasks_list)) if isinstance(tasks_data, dict) else len(tasks_list),
+            "page": int(tasks_data.get("page") or page_num) if isinstance(tasks_data, dict) else page_num,
+            "page_count": int(tasks_data.get("page_count") or 1) if isinstance(tasks_data, dict) else 1,
+            "errors": errors,
+        }
+        enriched_payload = self._apply_transfer_records_to_overview(base_payload)
+        if not errors:
+            self._offline_overview_cache[(target_storage, page_num)] = (now, base_payload)
+            if (target_storage, page_num) != cache_key:
+                self._offline_overview_cache[cache_key] = (now, base_payload)
+        return schemas.Response(success=True, data=enriched_payload)
 
     def api_offline_add(
         self,
@@ -3438,6 +3577,7 @@ class MediaVaultBridge(_PluginBase):
                 "删除离线下载任务",
                 f"hash={info_hash[:16]} storage={storage} del_source={bool(del_source)}",
             )
+            self._invalidate_offline_cache()
             return schemas.Response(success=True, message="已删除离线下载任务", data=res)
         except Exception as err:
             self._append_log("offline_download", "error", "删除离线任务失败", str(err))
@@ -3468,6 +3608,7 @@ class MediaVaultBridge(_PluginBase):
                 self._save_offline_tracker({})
             label = flag_labels.get(flag, f"flag={flag}")
             self._append_log("offline_download", "warning", f"批量清理离线任务（{label}）", f"storage={storage}")
+            self._invalidate_offline_cache()
             return schemas.Response(success=True, message=f"已清理离线任务（{label}）", data=res)
         except Exception as err:
             self._append_log("offline_download", "error", "批量清理离线任务失败", str(err))
@@ -3611,6 +3752,7 @@ class MediaVaultBridge(_PluginBase):
                         telegram_rich_html=notice.get("telegram_rich_html"),
                     )
 
+                self._invalidate_offline_cache()
                 msg = f"批量整理完成：成功 {ok_count} 项" + (f"，失败 {fail_count} 项" if fail_count else "")
                 if strm_done_dirs:
                     msg += "，已生成 STRM"
@@ -3663,6 +3805,7 @@ class MediaVaultBridge(_PluginBase):
             override_season=override_season,
         )
         ok = res.get("status") == "ok"
+        self._invalidate_offline_cache()
         return schemas.Response(
             success=ok,
             message=str(res.get("message") or ("整理完成" if ok else "整理失败")),

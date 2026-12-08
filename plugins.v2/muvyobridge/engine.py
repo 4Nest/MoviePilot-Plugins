@@ -1,4 +1,4 @@
-"""MediaVault 联动纯逻辑引擎：路径映射、失败上传重试评估、分享链与离线下载解析。"""
+"""Muvyo 联动纯逻辑引擎：路径映射、失败上传重试评估、分享链与离线下载解析。"""
 from __future__ import annotations
 
 import base64
@@ -53,7 +53,7 @@ def normalize_posix_path(path: str) -> str:
 
 @dataclass
 class PathMappingRule:
-    """MoviePilot 路径到 MediaVault 云盘/STRM 目录的映射规则。"""
+    """MoviePilot 路径到 Muvyo 云盘/STRM 目录的映射规则。"""
 
     mp_prefix: str
     mv_cloud_prefix: str
@@ -82,7 +82,7 @@ def map_mp_path_to_mv(
     rules: List[PathMappingRule],
     use_parent_dir: bool = True,
 ) -> Optional[Dict[str, str]]:
-    """按最长前缀将 MoviePilot 目标路径映射为 MediaVault 云盘路径与 STRM 路径。"""
+    """按最长前缀将 MoviePilot 目标路径映射为 Muvyo 云盘路径与 STRM 路径。"""
     normalized = normalize_posix_path(mp_path)
     if not normalized:
         return None
@@ -135,7 +135,7 @@ def resolve_transfer_file_paths(
     rules: List[PathMappingRule],
 ) -> Optional[Dict[str, str]]:
     """
-    将 MoviePilot 整理目标文件路径换算为 MediaVault 对应的 .strm 路径与 115 云盘路径。
+    将 MoviePilot 整理目标文件路径换算为 Muvyo 对应的 .strm 路径与 115 云盘路径。
 
     支持两种常见场景：
     1. MP 整理到本地链接/上传目录（命中 mp_prefix），同时推导出 cloud_path 与 strm_path；
@@ -196,7 +196,7 @@ def extract_monitor_mapping_rules(
     monitor_config: Dict[str, Any],
     default_storage: str = "115-default",
 ) -> List[PathMappingRule]:
-    """从 MediaVault /monitor/config 启用的监控规则中提取标准路径映射规则。"""
+    """从 Muvyo /monitor/config 启用的监控规则中提取标准路径映射规则。"""
     if not isinstance(monitor_config, dict):
         return []
     raw_rules = monitor_config.get("rules")
@@ -231,7 +231,7 @@ def extract_monitor_mapping_rules(
 
 
 def extract_cloud_guard_risk(guard_overview: Dict[str, Any]) -> Dict[str, Any]:
-    """解析 MediaVault CloudGuard 总览，判定是否存在风控/限流熔断风险。"""
+    """解析 Muvyo CloudGuard 总览，判定是否存在风控/限流熔断风险。"""
     if not isinstance(guard_overview, dict):
         return {"at_risk": False, "paused_drives": 0, "risk_drives": 0, "reasons": []}
 
@@ -260,7 +260,7 @@ def extract_cloud_guard_risk(guard_overview: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def is_monitor_busy(monitor_status: Dict[str, Any]) -> Tuple[bool, str]:
-    """判定 MediaVault 目录监控当前是否有任务正在运行、上传或排队，避免并发清锁或重入同步。"""
+    """判定 Muvyo 目录监控当前是否有任务正在运行、上传或排队，避免并发清锁或重入同步。"""
     if not isinstance(monitor_status, dict):
         return False, ""
     processing = int(monitor_status.get("processing") or monitor_status.get("processing_count") or 0)
@@ -290,7 +290,7 @@ def find_cloud_move_source_rule(
     monitor_config: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """
-    检查指定云盘目录是否命中 MediaVault 启用中的“云盘移动整理源目录”（cloud_source=True 且 mode='move'）。
+    检查指定云盘目录是否命中 Muvyo 启用中的“云盘移动整理源目录”（cloud_source=True 且 mode='move'）。
 
     这类目录（如 /AnimeBT）属于待 MV 自动识别重命名并移走的中转目录，直接生成 STRM 会产生死链与重复条目。
     """
@@ -489,7 +489,7 @@ def resolve_cloud_dir_to_strm(
     rules: List[PathMappingRule],
     storage: str = "",
 ) -> Optional[Dict[str, str]]:
-    """按最长 mv_cloud_prefix 匹配规则，将云盘目标目录换算为对应 MediaVault STRM 目录。"""
+    """按最长 mv_cloud_prefix 匹配规则，将云盘目标目录换算为对应 Muvyo STRM 目录。"""
     normalized = normalize_posix_path(cloud_dir)
     if not normalized:
         return None
@@ -549,7 +549,7 @@ def diff_tracked_offline_tasks(
     expire_seconds: float = 86400.0 * 7,
     now_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """对比本地追踪中的离线任务与最新 MediaVault 任务列表，识别新完成、新失败及仍在进行的任务。"""
+    """对比本地追踪中的离线任务与最新 Muvyo 任务列表，识别新完成、新失败及仍在进行的任务。"""
     current_ts = now_ts if now_ts is not None else time.time()
     by_hash: Dict[str, Dict[str, Any]] = {}
     for t in tasks or []:
@@ -673,7 +673,7 @@ def diff_external_offline_tasks(
     allowed_wp_path_ids: Optional[set] = None,
 ) -> Dict[str, Any]:
     """
-    识别非插件提交（如直接通过 MediaVault UI 提交）的新完成离线任务。
+    识别非插件提交（如直接通过 Muvyo UI 提交）的新完成离线任务。
 
     首次执行（``initialized=False``）仅建立基线，将历史已完成/失败任务写入 ``next_seen`` 而不触发联动，
     彻底防止回溯误整理历史旧文件。当提供 ``allowed_wp_path_ids``（如 ``/BT`` 目录 CID）时，
@@ -980,7 +980,7 @@ def _format_dirs_code_html(dirs: List[str]) -> str:
         return f"<code>{_esc(clean_dirs[0])}</code>"
     shown = [f"<code>{_esc(d)}</code>" for d in clean_dirs[:2]]
     if len(clean_dirs) > 2:
-        shown.append(f"<i>等共 {len(clean_dirs)} 个目录</i>")
+        shown.append(f"等共 {len(clean_dirs)} 个目录")
     return "<br>".join(shown)
 
 
@@ -1023,24 +1023,27 @@ def _render_task_table_html(
     title_label: str = "任务明细",
     total_count: Optional[int] = None,
     max_rows: int = 12,
+    collapsible: bool = True,
 ) -> Tuple[str, int]:
-    """渲染默认直接展开的斑马纹任务明细表，返回 ``(html_block, omitted_count)``。"""
+    """渲染斑马纹任务明细表（默认折叠在 <details> 内保持主卡片紧凑），返回 ``(html_block, omitted_count)``。"""
     if not rows:
         return "", 0
     total = total_count if total_count is not None else len(rows)
     shown = rows[:max_rows]
     omitted = max(0, total - len(shown))
-    col2_title = f"{title_label}（{total} 项）" if total > 1 else (title_label or col2_header)
+    summary_text = f"{title_label}（{total} 项）" if total > 1 else (title_label or col2_header)
     body_rows = [
         f'<tr><td align="center">{badge_html}</td><td align="left">{desc_html}</td></tr>'
         for badge_html, desc_html in shown
     ]
     table_html = (
         "<table bordered striped compact>"
-        f'<tr><th align="center">{_esc(col1_header)}</th><th align="left">{_esc(col2_title)}</th></tr>'
+        f'<tr><th align="center">{_esc(col1_header)}</th><th align="left">{_esc(col2_header)}</th></tr>'
         f'{"".join(body_rows)}'
         "</table>"
     )
+    if collapsible:
+        return f"<details><summary>{_esc(summary_text)}</summary>{table_html}</details>", omitted
     return table_html, omitted
 
 
@@ -1158,7 +1161,7 @@ def format_offline_complete_notice(
                 task_name = _short_task_label(str(m.get("orig_name") or m.get("dest_name") or show_title))
                 m_size = _format_size_human(int(m.get("size") or 0))
                 badge_html = f"<code>{_esc(badge)}</code>" if badge else "✅"
-                desc_html = _esc(task_name) + (f" · <i>{_esc(m_size)}</i>" if m_size else "")
+                desc_html = _esc(task_name) + (f" · {_esc(m_size)}" if m_size else "")
                 ok_rows.append((badge_html, desc_html))
                 plain_prefix = f"✅ {badge} " if badge else "✅ "
                 plain_task_lines.append(f"{plain_prefix}{task_name}" + (f" ({m_size})" if m_size else ""))
@@ -1167,7 +1170,7 @@ def format_offline_complete_notice(
             for f_item in norm_failed:
                 f_name = f_item["name"]
                 f_reason = f_item["reason"]
-                fail_rows.append(("❌", f"{_esc(f_name)} · <i>{_esc(f_reason)}</i>"))
+                fail_rows.append(("❌", f"{_esc(f_name)} · {_esc(f_reason)}"))
                 plain_task_lines.append(f"❌ {f_name}（{f_reason}）")
 
             total_tasks = len(ok_rows) + len(fail_rows)
@@ -1260,11 +1263,11 @@ def format_offline_complete_notice(
             g_ep = _format_season_episode_summary(g_items, include_count=False)
             g_size = _format_size_human(sum(int(x.get("size") or 0) for x in g_items))
             meta_parts = [p for p in (g_ep or (f"{len(g_items)} 项" if len(g_items) > 1 else ""), g_size) if p]
-            desc = f"<b>{_esc(g_label)}</b>" + (f" · <i>{_esc(' · '.join(meta_parts))}</i>" if meta_parts else "")
+            desc = f"<b>{_esc(g_label)}</b>" + (f" · {_esc(' · '.join(meta_parts))}" if meta_parts else "")
             group_rows.append((f"<code>{idx:02d}</code>", desc))
             plain_detail_lines.append(f"✅ {g_label}" + (f" · {' · '.join(meta_parts)}" if meta_parts else ""))
         for f_item in norm_failed:
-            group_rows.append(("❌", f"{_esc(f_item['name'])} · <i>{_esc(f_item['reason'])}</i>"))
+            group_rows.append(("❌", f"{_esc(f_item['name'])} · {_esc(f_item['reason'])}"))
             plain_detail_lines.append(f"❌ {f_item['name']}（{f_item['reason']}）")
 
         task_html, omitted = _render_task_table_html(
@@ -1356,7 +1359,7 @@ def format_offline_complete_notice(
         # 所有失败原因相同时已在主表「状态」汇总，单行不再重复刷屏；不同原因时逐条注明
         if t_reason and not all_same_fail:
             tail_parts.append(t_reason)
-        desc_html = _esc(t_name) + (f" · <i>{_esc(' · '.join(tail_parts))}</i>" if tail_parts else "")
+        desc_html = _esc(t_name) + (f" · {_esc(' · '.join(tail_parts))}" if tail_parts else "")
         task_rows.append((badge_html, desc_html))
         plain_prefix = "❌ " if t_reason else "✅ "
         plain_task_lines.append(
@@ -1439,7 +1442,7 @@ def format_offline_failed_notice(failed_tasks: List[Dict[str, Any]]) -> Dict[str
     for t in sorted_tasks:
         name = _short_task_label(str(t.get("name") or t.get("info_hash") or "-"))
         reason = _clean_failure_reason(str(t.get("status_text") or "下载失败"), name)
-        rows_html.append(("❌", f"{_esc(name)} · <i>{_esc(reason)}</i>"))
+        rows_html.append(("❌", f"{_esc(name)} · {_esc(reason)}"))
         plain_detail_lines.append(f"❌ {name}（{reason}）")
 
     task_html, omitted = _render_task_table_html(

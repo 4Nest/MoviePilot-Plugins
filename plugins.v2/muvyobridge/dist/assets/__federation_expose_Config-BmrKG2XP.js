@@ -425,7 +425,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
   props: {
     initialConfig: { type: Object, default: () => ({}) },
     api: { type: Object, default: () => ({}) },
-    pluginId: { type: String, default: "MediaVaultBridge" },
+    pluginId: { type: String, default: "MuvyoBridge" },
     embedded: { type: Boolean, default: false },
     drives: { type: Array, default: () => [] }
   },
@@ -1587,6 +1587,6 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
   }
 });
 
-const Config = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-01f95169"]]);
+const Config = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-0c515a70"]]);
 
 export { MvDirPickerDialog as M, _export_sfc as _, Config as default };

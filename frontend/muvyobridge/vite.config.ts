@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [
     vue(),
     federation({
-      name: 'MediaVaultBridge',
+      name: 'MuvyoBridge',
       filename: 'remoteEntry.js',
       exposes: {
         './Page': './src/components/Page.vue',
@@ -24,7 +24,7 @@ export default defineConfig({
     }),
   ],
   build: {
-    outDir: '../../plugins.v2/mediavaultbridge/dist',
+    outDir: '../../plugins.v2/muvyobridge/dist',
     emptyOutDir: true,
     target: 'esnext',
     minify: false,

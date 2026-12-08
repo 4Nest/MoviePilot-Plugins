@@ -20,6 +20,7 @@ const props = defineProps<{
   drives: DriveInstance[]
   pathPairs: QuickPathPair[]
   guardAtRisk: boolean
+  active?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -42,9 +43,70 @@ type InboxMode = 'offline' | 'share'
 type TaskFilter = 'all' | 'active' | 'finished' | 'retry' | 'failed'
 
 const subMode = ref<InboxMode>('offline')
+const isPanelActive = computed(() => props.active !== false)
+
+// ── 双层 SWR 缓存（模块级内存 + sessionStorage，跨切页/重进秒开渲染） ──────────
+interface CachedOfflineSnapshot {
+  ts: number
+  data: Record<string, any>
+}
+interface CachedShareSnapshot {
+  ts: number
+  items: any[]
+}
+interface InboxCacheStore {
+  offline: Record<string, CachedOfflineSnapshot>
+  share?: CachedShareSnapshot
+}
+
+const CACHE_TTL_MS = 10 * 60 * 1000
+const SOFT_STALE_MS = 15 * 1000
+const memCacheByPlugin = new Map<string, InboxCacheStore>()
+
+function getSessionKey(): string {
+  return `muvyo_inbox_cache_v1:${props.pluginId || 'MuvyoBridge'}`
+}
+
+function readCacheStore(): InboxCacheStore {
+  const key = getSessionKey()
+  const mem = memCacheByPlugin.get(key)
+  if (mem) return mem
+  try {
+    const raw = window.sessionStorage.getItem(key)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        const store: InboxCacheStore = {
+          offline: parsed.offline && typeof parsed.offline === 'object' ? parsed.offline : {},
+          share: parsed.share && typeof parsed.share === 'object' ? parsed.share : undefined,
+        }
+        memCacheByPlugin.set(key, store)
+        return store
+      }
+    }
+  } catch {
+    // 忽略无痕模式或存储异常
+  }
+  const empty: InboxCacheStore = { offline: {} }
+  memCacheByPlugin.set(key, empty)
+  return empty
+}
+
+function persistCacheStore(store: InboxCacheStore) {
+  const key = getSessionKey()
+  memCacheByPlugin.set(key, store)
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(store))
+  } catch {
+    // 忽略容量或隐私限制
+  }
+}
 
 // ── 离线下载状态 ─────────────────────────────────────────────────────────────
 const offlineLoading = ref(false)
+const hasLoadedOffline = ref(false)
+const lastOfflineFetchedAt = ref(0)
+const lastShareFetchedAt = ref(0)
 const offlineSubmitting = ref(false)
 const offlineBusy = ref('')
 const offlineStorage = ref('')
@@ -225,8 +287,10 @@ const selectableFilteredTasks = computed(() => filteredTasks.value.filter(t => i
 
 const selectedTasksList = computed(() => {
   const chosen = new Set(selectedTaskHashes.value)
-  return tasks.value.filter(t => chosen.has(t.info_hash) && isTaskFinished(t))
+  return filteredTasks.value.filter(t => chosen.has(t.info_hash) && isTaskFinished(t))
 })
+
+const lastSelectedHash = ref('')
 
 const allSelectableChecked = computed(
   () =>
@@ -238,6 +302,7 @@ function toggleSelectAllFiltered() {
   if (allSelectableChecked.value) {
     const rm = new Set(selectableFilteredTasks.value.map(t => t.info_hash))
     selectedTaskHashes.value = selectedTaskHashes.value.filter(h => !rm.has(h))
+    lastSelectedHash.value = ''
   } else {
     const next = new Set(selectedTaskHashes.value)
     for (const t of selectableFilteredTasks.value) next.add(t.info_hash)
@@ -245,13 +310,40 @@ function toggleSelectAllFiltered() {
   }
 }
 
-function toggleSelectTask(hash: string) {
+function toggleSelectTask(hash: string, shiftKey = false) {
+  if (shiftKey && lastSelectedHash.value && lastSelectedHash.value !== hash) {
+    const list = selectableFilteredTasks.value.map(t => t.info_hash)
+    const fromIdx = list.indexOf(lastSelectedHash.value)
+    const toIdx = list.indexOf(hash)
+    if (fromIdx !== -1 && toIdx !== -1) {
+      const [start, end] = fromIdx < toIdx ? [fromIdx, toIdx] : [toIdx, fromIdx]
+      const next = new Set(selectedTaskHashes.value)
+      for (let i = start; i <= end; i += 1) {
+        next.add(list[i])
+      }
+      selectedTaskHashes.value = Array.from(next)
+      lastSelectedHash.value = hash
+      return
+    }
+  }
   if (selectedTaskHashes.value.includes(hash)) {
     selectedTaskHashes.value = selectedTaskHashes.value.filter(h => h !== hash)
   } else {
     selectedTaskHashes.value = [...selectedTaskHashes.value, hash]
   }
+  lastSelectedHash.value = hash
 }
+
+function clearSelection() {
+  selectedTaskHashes.value = []
+  lastSelectedHash.value = ''
+}
+
+watch([taskFilter, taskPage, offlineStorage], () => {
+  if (selectedTaskHashes.value.length) {
+    clearSelection()
+  }
+})
 
 function guessSearchKeyword(taskName?: string): string {
   const raw = String(taskName || '').trim()
@@ -276,9 +368,13 @@ function openManualTransfer(targetTasks: OfflineTaskItem[]) {
   manualDialog.mtype = '电视剧'
   manualDialog.season = ''
   manualDialog.open = true
+  if (manualDialog.query.trim()) {
+    // 弹窗打开即自动按猜测片名预搜，省去多点一次搜索
+    searchMediaForManual(true)
+  }
 }
 
-async function searchMediaForManual() {
+async function searchMediaForManual(silentEmpty = false) {
   const q = manualDialog.query.trim()
   if (!q || !props.api?.get) return
   manualDialog.searching = true
@@ -294,11 +390,11 @@ async function searchMediaForManual() {
         tmdb_id: Number(it.tmdb_id),
         type: String(it.type || '电视剧'),
       }))
-    if (!manualDialog.results.length) {
+    if (!manualDialog.results.length && !silentEmpty) {
       emit('notify', '未搜到匹配作品，请换完整中文/英文片名或直接填 TMDB ID', 'info')
     }
   } catch (err: any) {
-    emit('notify', err?.message || '搜索媒体失败', 'error')
+    if (!silentEmpty) emit('notify', err?.message || '搜索媒体失败', 'error')
   } finally {
     manualDialog.searching = false
   }
@@ -350,11 +446,11 @@ async function submitManualTransfer() {
       emit('notify', res.message || '指定作品整理完成', 'success')
       manualDialog.open = false
       selectedTaskHashes.value = []
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
       emit('updated')
     } else {
       emit('notify', res?.message || '整理失败', 'warning')
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
     }
   } catch (err: any) {
     emit('notify', err?.message || '指定作品整理异常', 'error')
@@ -379,7 +475,7 @@ async function triggerBatchTransfer() {
     } else {
       emit('notify', res?.message || '批量整理未成功，可尝试「指定作品整理」', 'warning')
     }
-    await loadOfflineOverview(true)
+    await loadOfflineOverview(true, true)
     emit('updated')
   } catch (err: any) {
     emit('notify', err?.message || '批量整理异常', 'error')
@@ -453,10 +549,10 @@ function browseItemName(item: ShareBrowseItem): string {
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 function syncOfflinePolling() {
-  const hasActive = taskCounts.value.active > 0 && subMode.value === 'offline'
+  const hasActive = isPanelActive.value && taskCounts.value.active > 0 && subMode.value === 'offline'
   if (hasActive && !pollTimer) {
     pollTimer = setInterval(() => {
-      loadOfflineOverview(true)
+      loadOfflineOverview(true, true)
     }, 5000)
   } else if (!hasActive && pollTimer) {
     clearInterval(pollTimer)
@@ -465,39 +561,78 @@ function syncOfflinePolling() {
 }
 
 watch(
-  () => [taskCounts.value.active, subMode.value],
+  () => [isPanelActive.value, taskCounts.value.active, subMode.value],
   () => syncOfflinePolling(),
 )
 
-// ── 数据加载 ─────────────────────────────────────────────────────────────────
+// ── 数据加载与 SWR 缓存水合 ────────────────────────────────────────────────────
 
-async function loadOfflineOverview(silent = false) {
+function currentOfflineCacheKey(): string {
+  const st = offlineStorage.value || props.config?.offline_download?.default_storage || props.config?.default_storage || ''
+  return `${st}::${taskPage.value}`
+}
+
+function applyOfflineData(d: Record<string, any>) {
+  if (!offlineStorage.value && d.storage) offlineStorage.value = d.storage
+  offlineRoute.value = d.route || 'native'
+  offlineDriveType.value = d.drive_type || '115'
+  routeDrives.value = Array.isArray(d.routes) ? d.routes : []
+  shareDrives.value = Array.isArray(d.share_drives) ? d.share_drives : []
+  btDownloader.value = d.bt_downloader || {}
+  quota.value = d.quota || {}
+  tasks.value = Array.isArray(d.tasks) ? d.tasks : []
+  taskTotal.value = Number(d.total || tasks.value.length || 0)
+  taskPage.value = Number(d.page || 1)
+  taskPageCount.value = Math.max(1, Number(d.page_count || 1))
+  offlineErrors.value = Array.isArray(d.errors) ? d.errors : []
+  if (!offlineForm.wp_path && d.default_path) {
+    offlineForm.wp_path = d.default_path
+  }
+  if (!shareForm.storage) {
+    shareForm.storage = props.config?.default_storage || d.storage || '115-default'
+  }
+  hasLoadedOffline.value = true
+}
+
+function hydrateOfflineFromCache(): number {
+  const store = readCacheStore()
+  const key = currentOfflineCacheKey()
+  const entry = store.offline[key] || store.offline[`::${taskPage.value}`]
+  if (!entry || !entry.data) return 0
+  if (Date.now() - entry.ts > CACHE_TTL_MS) return 0
+  applyOfflineData(entry.data)
+  lastOfflineFetchedAt.value = entry.ts
+  syncOfflinePolling()
+  return entry.ts
+}
+
+function hydrateShareFromCache(): number {
+  const store = readCacheStore()
+  if (!store.share || !Array.isArray(store.share.items)) return 0
+  if (Date.now() - store.share.ts > CACHE_TTL_MS) return 0
+  shareRecords.value = store.share.items
+  lastShareFetchedAt.value = store.share.ts
+  return store.share.ts
+}
+
+async function loadOfflineOverview(silent = false, force = false) {
   if (!props.api?.get) return
   if (!silent) offlineLoading.value = true
   try {
     const query = new URLSearchParams({ page: String(taskPage.value) })
     if (offlineStorage.value) query.set('storage', offlineStorage.value)
+    if (force) query.set('force', '1')
     const res: any = await props.api.get(`plugin/${props.pluginId}/offline/overview?${query.toString()}`)
     if (res?.success && res.data) {
       const d = res.data
-      if (!offlineStorage.value && d.storage) offlineStorage.value = d.storage
-      offlineRoute.value = d.route || 'native'
-      offlineDriveType.value = d.drive_type || '115'
-      routeDrives.value = Array.isArray(d.routes) ? d.routes : []
-      shareDrives.value = Array.isArray(d.share_drives) ? d.share_drives : []
-      btDownloader.value = d.bt_downloader || {}
-      quota.value = d.quota || {}
-      tasks.value = Array.isArray(d.tasks) ? d.tasks : []
-      taskTotal.value = Number(d.total || tasks.value.length || 0)
-      taskPage.value = Number(d.page || 1)
-      taskPageCount.value = Math.max(1, Number(d.page_count || 1))
-      offlineErrors.value = Array.isArray(d.errors) ? d.errors : []
-      if (!offlineForm.wp_path && d.default_path) {
-        offlineForm.wp_path = d.default_path
-      }
-      if (!shareForm.storage) {
-        shareForm.storage = props.config?.default_storage || d.storage || '115-default'
-      }
+      applyOfflineData(d)
+      const now = Date.now()
+      lastOfflineFetchedAt.value = now
+      const store = readCacheStore()
+      const resolvedKey = `${d.storage || offlineStorage.value || ''}::${Number(d.page || taskPage.value || 1)}`
+      store.offline[resolvedKey] = { ts: now, data: d }
+      store.offline[currentOfflineCacheKey()] = { ts: now, data: d }
+      persistCacheStore(store)
       syncOfflinePolling()
     } else if (!silent && res?.message) {
       emit('notify', res.message, 'warning')
@@ -509,13 +644,22 @@ async function loadOfflineOverview(silent = false) {
   }
 }
 
-async function loadShareRecords(silent = false) {
+async function loadShareRecords(silent = false, force = false) {
   if (!props.api?.get) return
   if (!silent) shareLoading.value = true
   try {
-    const res: any = await props.api.get(`plugin/${props.pluginId}/share/records`)
+    const url = force
+      ? `plugin/${props.pluginId}/share/records?force=1`
+      : `plugin/${props.pluginId}/share/records`
+    const res: any = await props.api.get(url)
     if (res?.success && res.data) {
-      shareRecords.value = res.data.items || res.data.records || []
+      const items = res.data.items || res.data.records || []
+      shareRecords.value = items
+      const now = Date.now()
+      lastShareFetchedAt.value = now
+      const store = readCacheStore()
+      store.share = { ts: now, items }
+      persistCacheStore(store)
     }
   } catch {
     // 忽略次要记录加载失败
@@ -527,13 +671,15 @@ async function loadShareRecords(silent = false) {
 function handleStorageSwitch(slug: string) {
   offlineStorage.value = slug
   taskPage.value = 1
-  loadOfflineOverview(false)
+  const cachedTs = hydrateOfflineFromCache()
+  loadOfflineOverview(cachedTs > 0, false)
 }
 
 function changePage(next: number) {
   if (next < 1 || next > taskPageCount.value || next === taskPage.value) return
   taskPage.value = next
-  loadOfflineOverview(false)
+  const cachedTs = hydrateOfflineFromCache()
+  loadOfflineOverview(cachedTs > 0, false)
 }
 
 // ── 离线下载操作 ─────────────────────────────────────────────────────────────
@@ -558,7 +704,7 @@ async function submitOffline() {
       emit('notify', res.message || '离线下载任务已提交', 'success')
       offlineForm.urls = ''
       taskPage.value = 1
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
       emit('updated')
     } else {
       emit('notify', res?.message || '提交离线下载失败', 'error')
@@ -599,12 +745,12 @@ async function triggerNeoTransfer(task: OfflineTaskItem) {
     })
     if (res?.success) {
       emit('notify', res.message || '整理入库完成', 'success')
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
       emit('updated')
     } else {
       const msg = String(res?.message || '整理失败')
       emit('notify', msg, 'warning')
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
       if (msg.includes('未识别') || msg.includes('无法解析')) {
         openManualTransfer([task])
       }
@@ -628,7 +774,7 @@ async function confirmDeleteTask() {
     if (res?.success) {
       emit('notify', res.message || '已删除离线任务', 'success')
       deleteDialog.open = false
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
       emit('updated')
     } else {
       emit('notify', res?.message || '删除失败', 'error')
@@ -651,7 +797,7 @@ async function confirmClearTasks() {
       emit('notify', res.message || '离线任务已清理', 'success')
       clearDialog.open = false
       taskPage.value = 1
-      await loadOfflineOverview(true)
+      await loadOfflineOverview(true, true)
       emit('updated')
     } else {
       emit('notify', res?.message || '清理失败', 'error')
@@ -771,7 +917,7 @@ async function receiveShare() {
       shareForm.parsed = null
       shareForm.browseItems = []
       shareForm.selectedFileIds = []
-      await loadShareRecords(true)
+      await loadShareRecords(true, true)
       emit('updated')
     } else {
       emit('notify', res?.message || '转存失败', 'error')
@@ -790,7 +936,7 @@ async function deleteShareRecord(rec: any) {
     const res: any = await props.api.post(`plugin/${props.pluginId}/share/record/delete`, { id: rec.id })
     if (res?.success) {
       emit('notify', '已删除转存记录', 'success')
-      await loadShareRecords(true)
+      await loadShareRecords(true, true)
     } else {
       emit('notify', res?.message || '删除失败', 'error')
     }
@@ -800,6 +946,22 @@ async function deleteShareRecord(rec: any) {
     offlineBusy.value = ''
   }
 }
+
+watch(
+  () => shareForm.share_url,
+  val => {
+    const raw = String(val || '').trim()
+    if (!raw) return
+    const urlMatch = raw.match(/https?:\/\/(?:115\.com|115cdn\.com|anxia\.com)\/s\/[A-Za-z0-9]+(?:\?[^\s，。,;；]*)?/i)
+    const codeMatch = raw.match(/(?:访问码|提取码|密码|code)[：:\s]*([A-Za-z0-9]{4})/i) || raw.match(/[?&]password=([A-Za-z0-9]{4})/i)
+    if (codeMatch && !shareForm.receive_code.trim()) {
+      shareForm.receive_code = codeMatch[1]
+    }
+    if (urlMatch && urlMatch[0] !== raw && raw.length > urlMatch[0].length + 2) {
+      shareForm.share_url = urlMatch[0]
+    }
+  },
+)
 
 watch(
   () => props.config,
@@ -823,23 +985,51 @@ watch(
 )
 
 watch(subMode, mode => {
+  const now = Date.now()
   if (mode === 'share') {
-    loadShareRecords(true)
-  } else {
-    loadOfflineOverview(true)
+    if (!lastShareFetchedAt.value || now - lastShareFetchedAt.value > SOFT_STALE_MS) {
+      loadShareRecords(shareRecords.value.length > 0, false)
+    }
+  } else if (!lastOfflineFetchedAt.value || now - lastOfflineFetchedAt.value > SOFT_STALE_MS) {
+    loadOfflineOverview(hasLoadedOffline.value, false)
   }
 })
 
+watch(
+  () => props.active,
+  active => {
+    if (!active) return
+    const now = Date.now()
+    if (subMode.value === 'offline') {
+      if (!lastOfflineFetchedAt.value || now - lastOfflineFetchedAt.value > SOFT_STALE_MS) {
+        loadOfflineOverview(hasLoadedOffline.value, false)
+      }
+    } else if (!lastShareFetchedAt.value || now - lastShareFetchedAt.value > SOFT_STALE_MS) {
+      loadShareRecords(shareRecords.value.length > 0, false)
+    }
+  },
+)
+
 defineExpose({
-  refresh: () => Promise.all([loadOfflineOverview(true), loadShareRecords(true)]),
+  refresh: (force = false) => Promise.all([loadOfflineOverview(hasLoadedOffline.value && !force, force), loadShareRecords(true, force)]),
   setMode: (mode: InboxMode) => {
     subMode.value = mode
   },
 })
 
 onMounted(() => {
-  loadOfflineOverview(false)
-  loadShareRecords(true)
+  const cachedOfflineTs = hydrateOfflineFromCache()
+  const cachedShareTs = hydrateShareFromCache()
+  const now = Date.now()
+  if (!cachedOfflineTs) {
+    loadOfflineOverview(false, false)
+  } else if (now - cachedOfflineTs > SOFT_STALE_MS) {
+    // 已有秒开快照，仅在后台无感保鲜
+    loadOfflineOverview(true, false)
+  }
+  if (!cachedShareTs || now - cachedShareTs > SOFT_STALE_MS) {
+    loadShareRecords(true, false)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -917,6 +1107,21 @@ onBeforeUnmount(() => {
             <VChip v-if="neoTransferAutoEnabled" size="x-small" variant="tonal" color="primary">
               {{ neoTransferBadgeText }}
             </VChip>
+            <VChip v-if="detectedLinks.total > 0" size="x-small" variant="tonal" color="info" class="mv-tabular">
+              已识别 {{ detectedLinks.total }} 条
+              <template v-if="detectedLinks.magnet"> · 磁力 {{ detectedLinks.magnet }}</template>
+              <template v-if="detectedLinks.ed2k"> · 电驴 {{ detectedLinks.ed2k }}</template>
+              <template v-if="detectedLinks.direct"> · 直链 {{ detectedLinks.direct }}</template>
+            </VChip>
+            <VBtn
+              v-if="detectedLinks.shareUrl"
+              size="x-small"
+              variant="tonal"
+              color="warning"
+              @click="switchToShareWithLink"
+            >
+              检测到 115 分享 · 去转存
+            </VBtn>
           </div>
           <div class="d-flex align-center ga-2">
             <VSelect
@@ -946,26 +1151,12 @@ onBeforeUnmount(() => {
           hide-details
           :placeholder="
             isBtRoute
-              ? '粘贴磁力链接，每行一条'
-              : '粘贴 magnet / ed2k / http(s) 链接，支持多行或整段文本'
+              ? '粘贴磁力链接，每行一条（Cmd/Ctrl + Enter 提交）'
+              : '粘贴 magnet / ed2k / http(s) 链接，支持多行或整段文本（Cmd/Ctrl + Enter 提交）'
           "
+          @keydown.meta.enter.prevent="submitOffline"
+          @keydown.ctrl.enter.prevent="submitOffline"
         />
-
-        <!-- 实时识别提示条（无框） -->
-        <div v-if="detectedLinks.total > 0 || detectedLinks.shareUrl" class="inbox-detect-bar mt-2">
-          <span v-if="detectedLinks.total > 0" class="text-caption text-medium-emphasis mv-tabular">
-            已识别 <strong class="text-primary">{{ detectedLinks.total }}</strong> 条
-            <template v-if="detectedLinks.magnet"> · 磁力 {{ detectedLinks.magnet }}</template>
-            <template v-if="detectedLinks.ed2k"> · 电驴 {{ detectedLinks.ed2k }}</template>
-            <template v-if="detectedLinks.direct"> · 直链 {{ detectedLinks.direct }}</template>
-          </span>
-          <div v-if="detectedLinks.shareUrl" class="d-flex align-center ga-2">
-            <span class="text-caption text-warning">检测到 115 分享链接</span>
-            <VBtn size="x-small" variant="tonal" color="warning" @click="switchToShareWithLink">
-              转到分享转存
-            </VBtn>
-          </div>
-        </div>
 
         <!-- 保存目录 + 快捷目录 + 操作按钮 -->
         <VRow dense class="mt-3 align-center">
@@ -1051,86 +1242,90 @@ onBeforeUnmount(() => {
 
       <!-- L1 卡片 2：离线任务列表 -->
       <div class="mv-table-card">
-        <div class="mv-table-head">
-          <div class="d-flex align-center flex-wrap ga-2">
-            <div class="mv-section-title">
-              离线任务
-              <span class="text-caption text-medium-emphasis ml-1 mv-tabular">({{ taskTotal }})</span>
+        <!-- 固定高度原地切态头部：勾选时原地切换为批量操作，绝不顶动下方表格 -->
+        <div class="mv-table-head inbox-task-head" :class="{ 'is-selecting': selectedTasksList.length > 0 }">
+          <template v-if="selectedTasksList.length > 0">
+            <div class="d-flex align-center flex-wrap ga-2">
+              <span class="text-body-2 font-weight-semibold mv-tabular">
+                已选 <strong class="text-primary">{{ selectedTasksList.length }}</strong> 项
+              </span>
+              <span class="text-caption text-medium-emphasis">按住 Shift 可区间连选</span>
+              <VBtn size="x-small" variant="text" @click="clearSelection">取消选择</VBtn>
             </div>
-            <div class="inbox-filter-strip">
-              <button
-                v-for="opt in [
-                  { key: 'all', label: `全部 ${taskCounts.total}` },
-                  { key: 'active', label: `进行中 ${taskCounts.active}` },
-                  { key: 'finished', label: `已完成 ${taskCounts.finished}` },
-                  { key: 'retry', label: `待重试 ${taskCounts.retry}`, warn: taskCounts.retry > 0 },
-                  { key: 'failed', label: `失败 ${taskCounts.failed}` },
-                ]"
-                :key="opt.key"
-                type="button"
-                class="inbox-filter-pill mv-tabular"
-                :class="{ 'is-active': taskFilter === opt.key, 'is-warn': opt.warn }"
-                @click="taskFilter = opt.key as TaskFilter"
+            <div class="d-flex align-center flex-wrap ga-2">
+              <VBtn
+                size="small"
+                variant="tonal"
+                color="primary"
+                prepend-icon="mdi-folder-move-outline"
+                :loading="batchTransferring"
+                @click="triggerBatchTransfer"
               >
-                {{ opt.label }}
-              </button>
+                自动整理
+              </VBtn>
+              <VBtn
+                size="small"
+                variant="flat"
+                color="primary"
+                prepend-icon="mdi-magnify"
+                :disabled="batchTransferring"
+                @click="openManualTransfer(selectedTasksList)"
+              >
+                指定作品整理
+              </VBtn>
             </div>
-          </div>
+          </template>
+          <template v-else>
+            <div class="d-flex align-center flex-wrap ga-2">
+              <div class="mv-section-title">
+                离线任务
+                <span class="text-caption text-medium-emphasis ml-1 mv-tabular">({{ taskTotal }})</span>
+              </div>
+              <div class="inbox-filter-strip">
+                <button
+                  v-for="opt in [
+                    { key: 'all', label: `全部 ${taskCounts.total}` },
+                    { key: 'active', label: `进行中 ${taskCounts.active}` },
+                    { key: 'finished', label: `已完成 ${taskCounts.finished}` },
+                    { key: 'retry', label: `待重试 ${taskCounts.retry}`, warn: taskCounts.retry > 0 },
+                    { key: 'failed', label: `失败 ${taskCounts.failed}` },
+                  ]"
+                  :key="opt.key"
+                  type="button"
+                  class="inbox-filter-pill mv-tabular"
+                  :class="{ 'is-active': taskFilter === opt.key, 'is-warn': opt.warn }"
+                  @click="taskFilter = opt.key as TaskFilter"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
 
-          <div class="d-flex align-center flex-wrap ga-2">
-            <VChip v-if="taskCounts.active > 0" size="x-small" variant="tonal" color="info">
-              <VProgressCircular indeterminate size="10" width="1.5" color="info" class="mr-1" />
-              轮询中
-            </VChip>
-            <VBtn
-              size="small"
-              variant="text"
-              prepend-icon="mdi-refresh"
-              :loading="offlineLoading"
-              @click="loadOfflineOverview(false)"
-            >
-              刷新
-            </VBtn>
-            <VBtn
-              size="small"
-              variant="tonal"
-              prepend-icon="mdi-delete-sweep-outline"
-              :disabled="!tasks.length"
-              @click="clearDialog.open = true"
-            >
-              清理
-            </VBtn>
-          </div>
-        </div>
-
-        <!-- 批量整理栏（有勾选任务时浮现，无套娃） -->
-        <div v-if="selectedTasksList.length" class="inbox-batch-bar">
-          <span class="text-caption font-weight-medium mv-tabular">
-            已选 <strong>{{ selectedTasksList.length }}</strong> 项
-          </span>
-          <div class="d-flex align-center flex-wrap ga-2">
-            <VBtn
-              size="x-small"
-              variant="tonal"
-              color="primary"
-              prepend-icon="mdi-folder-move-outline"
-              :loading="batchTransferring"
-              @click="triggerBatchTransfer"
-            >
-              自动整理
-            </VBtn>
-            <VBtn
-              size="x-small"
-              variant="flat"
-              color="primary"
-              prepend-icon="mdi-magnify"
-              :disabled="batchTransferring"
-              @click="openManualTransfer(selectedTasksList)"
-            >
-              指定作品整理
-            </VBtn>
-            <VBtn size="x-small" variant="text" @click="selectedTaskHashes = []">取消</VBtn>
-          </div>
+            <div class="d-flex align-center flex-wrap ga-2">
+              <VChip v-if="taskCounts.active > 0" size="x-small" variant="tonal" color="info">
+                <VProgressCircular indeterminate size="10" width="1.5" color="info" class="mr-1" />
+                轮询中
+              </VChip>
+              <VBtn
+                size="small"
+                variant="text"
+                prepend-icon="mdi-refresh"
+                :loading="offlineLoading"
+                @click="loadOfflineOverview(false, true)"
+              >
+                刷新
+              </VBtn>
+              <VBtn
+                size="small"
+                variant="tonal"
+                prepend-icon="mdi-delete-sweep-outline"
+                :disabled="!tasks.length"
+                @click="clearDialog.open = true"
+              >
+                清理
+              </VBtn>
+            </div>
+          </template>
         </div>
 
         <div v-if="offlineErrors.length && !tasks.length" class="px-4 py-3 text-caption text-warning">
@@ -1138,17 +1333,23 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="!filteredTasks.length" class="mv-empty-box">
-          <VIcon icon="mdi-cloud-download-outline" size="26" />
-          <div>{{ tasks.length ? '当前筛选条件下无匹配任务' : '暂无离线下载任务' }}</div>
+          <template v-if="offlineLoading && !hasLoadedOffline">
+            <VProgressCircular indeterminate size="22" width="2" color="primary" />
+            <div>正在加载离线任务...</div>
+          </template>
+          <template v-else>
+            <VIcon icon="mdi-cloud-download-outline" size="26" />
+            <div>{{ tasks.length ? '当前筛选条件下无匹配任务' : '暂无离线下载任务' }}</div>
+          </template>
         </div>
 
         <template v-else>
           <!-- 桌面端表格 -->
           <div class="mv-desktop-only">
-            <VTable density="comfortable">
+            <VTable density="comfortable" class="inbox-task-table">
               <thead>
                 <tr>
-                  <th style="width: 38px" class="pr-0">
+                  <th style="width: 42px" class="pr-0">
                     <VCheckboxBtn
                       :model-value="allSelectableChecked"
                       :disabled="!selectableFilteredTasks.length"
@@ -1158,34 +1359,50 @@ onBeforeUnmount(() => {
                     />
                   </th>
                   <th>任务与整理状态</th>
-                  <th style="width: 100px">大小</th>
-                  <th style="width: 130px">离线状态</th>
-                  <th style="width: 105px">时间</th>
-                  <th class="text-right" style="width: 175px">操作</th>
+                  <th style="width: 92px">大小</th>
+                  <th style="width: 110px">离线状态</th>
+                  <th style="width: 116px">时间</th>
+                  <th class="text-right" style="width: 156px">操作</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="task in filteredTasks" :key="task.info_hash">
+                <tr
+                  v-for="task in filteredTasks"
+                  :key="task.info_hash"
+                  :class="{ 'is-selected': selectedTaskHashes.includes(task.info_hash) }"
+                >
                   <td class="pr-0">
                     <VCheckboxBtn
                       v-if="isTaskFinished(task)"
                       :model-value="selectedTaskHashes.includes(task.info_hash)"
                       density="compact"
                       color="primary"
-                      @update:model-value="toggleSelectTask(task.info_hash)"
+                      @click.prevent="toggleSelectTask(task.info_hash, $event.shiftKey)"
                     />
                   </td>
-                  <td style="max-width: 440px">
-                    <div class="font-weight-medium text-truncate" :title="task.name || task.info_hash">
+                  <td class="inbox-task-cell">
+                    <div class="inbox-tr-name" :title="task.name || task.info_hash">
                       {{ task.name || task.info_hash }}
                     </div>
-                    <div v-if="isTransferOk(task)" class="inbox-tr-sub text-success text-truncate" :title="task.neo_transfer?.target_path">
-                      <VChip size="x-small" variant="tonal" color="success" class="mr-1">已入库</VChip>
-                      <span class="mv-mono">{{ task.neo_transfer?.target_path || task.neo_transfer?.title }}</span>
+                    <div
+                      v-if="isTransferOk(task)"
+                      class="inbox-tr-sub"
+                      :title="task.neo_transfer?.target_path || task.neo_transfer?.title"
+                    >
+                      <span class="inbox-tr-badge is-ok">已入库</span>
+                      <span class="inbox-tr-path mv-mono">
+                        {{ task.neo_transfer?.target_path || task.neo_transfer?.title }}
+                      </span>
                     </div>
-                    <div v-else-if="isTransferFailed(task)" class="inbox-tr-sub text-warning text-truncate" :title="task.neo_transfer?.message">
-                      <VChip size="x-small" variant="tonal" color="warning" class="mr-1">识别失败</VChip>
-                      <span>{{ task.neo_transfer?.message }}</span>
+                    <div
+                      v-else-if="isTransferFailed(task)"
+                      class="inbox-tr-sub"
+                      :title="task.neo_transfer?.message"
+                    >
+                      <span class="inbox-tr-badge is-fail">识别失败</span>
+                      <span class="inbox-tr-path is-fail">
+                        {{ task.neo_transfer?.message }}
+                      </span>
                     </div>
                   </td>
                   <td class="text-no-wrap mv-tabular">{{ task.size ? formatBytes(task.size) : '-' }}</td>
@@ -1248,6 +1465,14 @@ onBeforeUnmount(() => {
                           @click="openManualTransfer([task])"
                         />
                       </template>
+                      <VBtn
+                        v-else
+                        icon="mdi-magnify"
+                        size="x-small"
+                        variant="text"
+                        title="重新指定作品整理"
+                        @click="openManualTransfer([task])"
+                      />
                     </template>
                     <VBtn
                       v-if="task.url"
@@ -1285,11 +1510,25 @@ onBeforeUnmount(() => {
                   />
                   <div class="min-w-0 flex-grow-1">
                     <div class="font-weight-medium text-body-2 text-truncate">{{ task.name || task.info_hash }}</div>
-                    <div v-if="isTransferOk(task)" class="text-caption text-success mt-1 text-truncate">
-                      已入库 · {{ task.neo_transfer?.target_path || task.neo_transfer?.title }}
+                    <div
+                      v-if="isTransferOk(task)"
+                      class="inbox-tr-sub"
+                      :title="task.neo_transfer?.target_path || task.neo_transfer?.title"
+                    >
+                      <span class="inbox-tr-badge is-ok">已入库</span>
+                      <span class="inbox-tr-path mv-mono">
+                        {{ task.neo_transfer?.target_path || task.neo_transfer?.title }}
+                      </span>
                     </div>
-                    <div v-else-if="isTransferFailed(task)" class="text-caption text-warning mt-1">
-                      识别失败 · {{ task.neo_transfer?.message }}
+                    <div
+                      v-else-if="isTransferFailed(task)"
+                      class="inbox-tr-sub"
+                      :title="task.neo_transfer?.message"
+                    >
+                      <span class="inbox-tr-badge is-fail">识别失败</span>
+                      <span class="inbox-tr-path is-fail">
+                        {{ task.neo_transfer?.message }}
+                      </span>
                     </div>
                   </div>
                   <VChip size="x-small" variant="tonal" class="flex-shrink-0" :color="taskStatusMeta(task).color">
@@ -1395,10 +1634,11 @@ onBeforeUnmount(() => {
             <VTextField
               v-model="shareForm.share_url"
               label="115 分享链接"
-              placeholder="https://115cdn.com/s/..."
+              placeholder="粘贴链接或含访问码整段文案（回车解析）"
               variant="outlined"
               density="compact"
               hide-details
+              @keyup.enter="parseAndBrowseShare"
             />
           </VCol>
           <VCol cols="12" sm="4" md="2">
@@ -1541,7 +1781,7 @@ onBeforeUnmount(() => {
             variant="text"
             prepend-icon="mdi-refresh"
             :loading="shareLoading"
-            @click="loadShareRecords(false)"
+            @click="loadShareRecords(false, true)"
           >
             刷新
           </VBtn>
@@ -1709,7 +1949,7 @@ onBeforeUnmount(() => {
               variant="outlined"
               density="compact"
               hide-details
-              @keyup.enter="searchMediaForManual"
+              @keyup.enter="searchMediaForManual(false)"
             />
             <VBtn
               size="small"
@@ -1718,7 +1958,7 @@ onBeforeUnmount(() => {
               prepend-icon="mdi-magnify"
               :loading="manualDialog.searching"
               style="height: 40px"
-              @click="searchMediaForManual"
+              @click="searchMediaForManual(false)"
             >
               搜索
             </VBtn>
@@ -1731,7 +1971,9 @@ onBeforeUnmount(() => {
               type="button"
               class="inbox-cand-row"
               :class="{ 'is-active': manualDialog.tmdbid === String(cand.tmdb_id) }"
+              title="单击选中，双击立即整理"
               @click="pickManualCandidate(cand)"
+              @dblclick="pickManualCandidate(cand); submitManualTransfer()"
             >
               <span class="font-weight-medium text-truncate">{{ cand.title }}</span>
               <span class="text-caption text-medium-emphasis flex-shrink-0">
@@ -1749,6 +1991,7 @@ onBeforeUnmount(() => {
                 variant="outlined"
                 density="compact"
                 hide-details
+                @keyup.enter="submitManualTransfer"
               />
             </VCol>
             <VCol cols="4">
@@ -1917,17 +2160,6 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
-.inbox-detect-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.035));
-}
-
 .inbox-dir-pills {
   display: flex;
   align-items: center;
@@ -1950,22 +2182,93 @@ onBeforeUnmount(() => {
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.inbox-batch-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 16px;
-  background: rgba(var(--v-theme-primary), 0.06);
-  border-bottom: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
+.inbox-task-head {
+  min-height: 56px;
+  transition: background-color 0.14s ease;
+}
+
+.inbox-task-head.is-selecting {
+  background: rgba(var(--v-theme-primary), 0.075);
+}
+
+.inbox-task-table :deep(tbody tr.is-selected) {
+  background: rgba(var(--v-theme-primary), 0.065) !important;
+}
+
+.inbox-task-table :deep(table) {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.inbox-task-table :deep(tbody td) {
+  padding-top: 10px !important;
+  padding-bottom: 10px !important;
+  vertical-align: middle;
+}
+
+.inbox-task-cell {
+  min-width: 0;
+}
+
+.inbox-tr-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: rgb(var(--v-theme-on-surface));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inbox-tr-sub {
   display: flex;
   align-items: center;
-  margin-top: 3px;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 4px;
   font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.inbox-tr-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.inbox-tr-badge.is-ok {
+  background: rgba(var(--v-theme-success), 0.14);
+  color: rgb(var(--v-theme-success));
+}
+
+.inbox-tr-badge.is-fail {
+  background: rgba(var(--v-theme-warning), 0.15);
+  color: rgb(var(--v-theme-warning));
+}
+
+.inbox-tr-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+  color: rgba(var(--v-theme-on-surface), 0.58);
+  transition: color 0.14s ease;
+}
+
+.inbox-tr-sub:hover .inbox-tr-path {
+  color: rgba(var(--v-theme-on-surface), 0.85);
+}
+
+.inbox-tr-path.is-fail {
+  color: rgba(var(--v-theme-warning), 0.9);
 }
 
 .inbox-filter-pill.is-warn:not(.is-active) {

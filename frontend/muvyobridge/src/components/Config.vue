@@ -61,7 +61,7 @@ interface PluginConfigForm {
 const props = defineProps({
   initialConfig: { type: Object, default: () => ({}) },
   api: { type: Object, default: () => ({}) },
-  pluginId: { type: String, default: 'MediaVaultBridge' },
+  pluginId: { type: String, default: 'MuvyoBridge' },
   embedded: { type: Boolean, default: false },
   drives: { type: Array as () => DriveInstance[], default: () => [] },
 })

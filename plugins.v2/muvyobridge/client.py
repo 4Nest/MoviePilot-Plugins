@@ -7,11 +7,11 @@ from urllib.parse import quote, urlencode
 from app.utils.http import RequestUtils
 
 
-class MediaVaultError(RuntimeError):
+class MuvyoError(RuntimeError):
     """Muvyo 接口调用异常。"""
 
 
-class MediaVaultClient:
+class MuvyoClient:
     """基于 MoviePilot RequestUtils 的 Muvyo HTTP 客户端。"""
 
     def __init__(self, base_url: str, api_key: str, timeout: int = 20) -> None:
@@ -54,7 +54,7 @@ class MediaVaultClient:
     ) -> Any:
         """发送请求并解包 Muvyo 标准响应体。"""
         if not self.is_configured():
-            raise MediaVaultError("请先配置 Muvyo 服务地址与 API Key")
+            raise MuvyoError("请先配置 Muvyo 服务地址与 API Key")
         url = self._build_url(path, params=params)
         req = RequestUtils(
             headers=self._headers(),
@@ -70,16 +70,16 @@ class MediaVaultClient:
         elif method_upper == "DELETE":
             res = req.delete_res(url)
         else:
-            raise MediaVaultError(f"不支持的 HTTP 方法: {method}")
+            raise MuvyoError(f"不支持的 HTTP 方法: {method}")
 
         if res is None:
-            raise MediaVaultError(f"无法连接 Muvyo（{url}），请检查地址与网络连通性")
+            raise MuvyoError(f"无法连接 Muvyo（{url}），请检查地址与网络连通性")
 
         try:
             body = res.json()
         except Exception as err:
             text = (res.text or "").strip()[:200]
-            raise MediaVaultError(
+            raise MuvyoError(
                 f"Muvyo 返回非 JSON 响应（HTTP {res.status_code}）: {text}"
             ) from err
 
@@ -87,10 +87,10 @@ class MediaVaultClient:
             msg = ""
             if isinstance(body, dict):
                 msg = str(body.get("message") or body.get("detail") or "").strip()
-            raise MediaVaultError(msg or f"Muvyo 请求失败（HTTP {res.status_code}）")
+            raise MuvyoError(msg or f"Muvyo 请求失败（HTTP {res.status_code}）")
 
         if isinstance(body, dict) and body.get("success") is False:
-            raise MediaVaultError(str(body.get("message") or "Muvyo 操作失败"))
+            raise MuvyoError(str(body.get("message") or "Muvyo 操作失败"))
 
         if isinstance(body, dict) and "data" in body:
             return body["data"]
@@ -99,15 +99,15 @@ class MediaVaultClient:
     # ── 系统与状态 ─────────────────────────────────────────────────────────────
 
     def health(self) -> Dict[str, Any]:
-        """获取 MediaVault 健康状态与版本号。"""
+        """获取 Muvyo 健康状态与版本号。"""
         return self.request("GET", "/system/health") or {}
 
     def system_info(self) -> Dict[str, Any]:
-        """获取 MediaVault 系统运行信息。"""
+        """获取 Muvyo 系统运行信息。"""
         return self.request("GET", "/system/info") or {}
 
     def dashboard_resources(self) -> Dict[str, Any]:
-        """获取 MediaVault 资源占用统计。"""
+        """获取 Muvyo 资源占用统计。"""
         return self.request("GET", "/dashboard/resources") or {}
 
     def cloud_drives(self) -> Dict[str, Any]:
@@ -224,7 +224,7 @@ class MediaVaultClient:
         return self.request("POST", "/files/115/offline/clear", payload=payload, timeout=30)
 
     def bt_downloader_status(self) -> Dict[str, Any]:
-        """获取 MediaVault BT 下载器桥接状态。"""
+        """获取 Muvyo BT 下载器桥接状态。"""
         return self.request("GET", "/bt-downloader/status") or {}
 
     # ── Webhook 删片二次确认 ─────────────────────────────────────────────────
@@ -250,7 +250,7 @@ class MediaVaultClient:
         storage: str = "115-default",
         limit: int = 200,
     ) -> Dict[str, Any]:
-        """浏览 MediaVault 已接入的云盘目录。"""
+        """浏览 Muvyo 已接入的云盘目录。"""
         return (
             self.request(
                 "GET",
@@ -418,7 +418,7 @@ class MediaVaultClient:
                     (browsed_after.get("cid") if isinstance(browsed_after, dict) else "") or ""
                 ).strip()
             if not found_cid:
-                raise MediaVaultError(f"无法在 {storage} 创建或定位目录：{next_path}")
+                raise MuvyoError(f"无法在 {storage} 创建或定位目录：{next_path}")
             cache[next_path] = found_cid
             cur_cid = found_cid
             cur_path = next_path
@@ -473,12 +473,12 @@ class MediaVaultClient:
         )
 
     def browse_local(self, path: str) -> List[Dict[str, Any]]:
-        """浏览 MediaVault 容器内指定本地目录。"""
+        """浏览 Muvyo 容器内指定本地目录。"""
         data = self.request("GET", "/files/local/browse", params={"path": path})
         return data if isinstance(data, list) else []
 
     def delete_local(self, file_paths: List[str]) -> Dict[str, Any]:
-        """删除 MediaVault 容器内指定本地文件列表。"""
+        """删除 Muvyo 容器内指定本地文件列表。"""
         if not file_paths:
             return {"deleted": 0, "failed": 0}
         res = self.request("POST", "/files/local/delete", payload={"file_ids": file_paths})
@@ -488,7 +488,7 @@ class MediaVaultClient:
         self,
         attempts_dir: str = "/opt/config/offline115-attempts",
     ) -> Dict[str, Any]:
-        """清理 MediaVault offline115-attempts 目录下的 JSON 锁文件（保留子目录）。"""
+        """清理 Muvyo offline115-attempts 目录下的 JSON 锁文件（保留子目录）。"""
         target_dir = str(attempts_dir or "/opt/config/offline115-attempts").strip() or "/opt/config/offline115-attempts"
         entries = self.browse_local(target_dir)
         json_paths = [
@@ -523,7 +523,7 @@ class MediaVaultClient:
         page_size: int = 20,
         storage: str = "",
     ) -> Dict[str, Any]:
-        """分页检索 MediaVault STRM 索引记录。"""
+        """分页检索 Muvyo STRM 索引记录。"""
         params: Dict[str, Any] = {"page": page, "page_size": page_size}
         if keyword:
             params["keyword"] = keyword
@@ -572,7 +572,7 @@ class MediaVaultClient:
         overwrite: bool = False,
         template: Optional[str] = None,
     ) -> Any:
-        """触发指定网盘目录的增量 STRM 生成（适配 MediaVault 4.2.x cloud=True + storage 契约）。"""
+        """触发指定网盘目录的增量 STRM 生成（适配 Muvyo 4.2.x cloud=True + storage 契约）。"""
         storage_slug = str(cloud or "115-default").strip() or "115-default"
         payload: Dict[str, Any] = {
             "source_dir": source_dir,

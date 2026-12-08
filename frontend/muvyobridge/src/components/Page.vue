@@ -3,7 +3,7 @@ import AppPage from './AppPage.vue'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
-  pluginId: { type: String, default: 'MediaVaultBridge' },
+  pluginId: { type: String, default: 'MuvyoBridge' },
 })
 const emit = defineEmits(['action', 'switch', 'close'])
 </script>

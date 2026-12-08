@@ -22,13 +22,14 @@ type ActiveTab = 'overview' | 'cloud_inbox' | 'upload_guard' | 'logs'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
-  pluginId: { type: String, default: 'MediaVaultBridge' },
+  pluginId: { type: String, default: 'MuvyoBridge' },
   navKey: { type: String, default: 'main' },
 })
 const emit = defineEmits(['action', 'switch', 'close'])
 const hostToast = inject<HostToast | null>('moviepilot:toast', null)
 
 const activeTab = ref<ActiveTab>('overview')
+const inboxMounted = ref(false)
 const loading = ref(false)
 const actionBusy = ref('')
 const overview = ref<Record<string, any>>({})
@@ -331,7 +332,9 @@ watch(
 )
 
 watch(activeTab, tab => {
-  if (tab === 'upload_guard') {
+  if (tab === 'cloud_inbox') {
+    inboxMounted.value = true
+  } else if (tab === 'upload_guard') {
     Promise.all([loadQueue(true), loadFailedUploads(true)])
   } else if (tab === 'logs') {
     loadLogs()
@@ -522,7 +525,7 @@ async function refreshAll() {
   await loadOverview(false)
   if (!isConfigured.value) return
   const tasks: Promise<any>[] = [loadQueue(true), loadFailedUploads(true), loadLogs()]
-  if (inboxRef.value) tasks.push(inboxRef.value.refresh())
+  if (inboxRef.value) tasks.push(inboxRef.value.refresh(true))
   await Promise.all(tasks)
 }
 
@@ -1086,23 +1089,6 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- ══════════════ Tab 2: 离线与转存 ══════════════ -->
-      <template v-else-if="activeTab === 'cloud_inbox'">
-        <CloudInboxPanel
-          ref="inboxRef"
-          :api="props.api"
-          :plugin-id="props.pluginId"
-          :config="config"
-          :drives="drives"
-          :path-pairs="allPathPairs"
-          :guard-at-risk="Boolean(guardRisk.at_risk)"
-          @notify="notify"
-          @pick-dir="p => openDirPicker(p.mode, p.path, p.storage, p.title, p.onPicked)"
-          @trigger-strm="handleInboxTriggerStrm"
-          @updated="loadOverview(true)"
-        />
-      </template>
-
       <!-- ══════════════ Tab 3: 上传与护盾 ══════════════ -->
       <template v-else-if="activeTab === 'upload_guard'">
         <!-- CloudGuard 风控状态栏 -->
@@ -1213,19 +1199,26 @@ onBeforeUnmount(() => {
 
           <template v-else>
             <div class="mv-desktop-only">
-              <VTable density="comfortable">
+              <VTable density="comfortable" class="mv-fixed-table">
                 <thead>
                   <tr>
                     <th>文件 / 路径</th>
-                    <th>状态</th>
-                    <th class="text-right">操作</th>
+                    <th style="width: 118px">状态</th>
+                    <th class="text-right" style="width: 165px">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="(item, idx) in queueItems" :key="String(item.id ?? item.file_path ?? idx)">
-                    <td>
-                      <div class="font-weight-medium">{{ item.file_name || item.file_path || '-' }}</div>
-                      <div class="text-caption text-medium-emphasis mv-mono">{{ item.file_path || item.dest_path || '' }}</div>
+                    <td class="min-w-0">
+                      <div class="font-weight-medium text-truncate" :title="item.file_name || item.file_path || '-'">
+                        {{ item.file_name || item.file_path || '-' }}
+                      </div>
+                      <div
+                        class="text-caption text-medium-emphasis mv-mono text-truncate"
+                        :title="item.file_path || item.dest_path || ''"
+                      >
+                        {{ item.file_path || item.dest_path || '' }}
+                      </div>
                     </td>
                     <td class="text-no-wrap">
                       <VChip size="x-small" variant="tonal" color="info">
@@ -1335,23 +1328,28 @@ onBeforeUnmount(() => {
 
           <template v-else>
             <div class="mv-desktop-only">
-              <VTable density="comfortable">
+              <VTable density="comfortable" class="mv-fixed-table">
                 <thead>
                   <tr>
-                    <th>ID</th>
+                    <th style="width: 68px">ID</th>
                     <th>文件名 / 目标路径</th>
-                    <th>分类</th>
-                    <th>失败原因</th>
-                    <th>次数</th>
-                    <th class="text-right">操作</th>
+                    <th style="width: 108px">分类</th>
+                    <th style="width: 220px">失败原因</th>
+                    <th style="width: 62px">次数</th>
+                    <th class="text-right" style="width: 170px">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="ev in failedEvents" :key="ev.id">
                     <td class="text-no-wrap mv-tabular">#{{ ev.id }}</td>
-                    <td>
-                      <div class="font-weight-medium">{{ ev.file_name || '-' }}</div>
-                      <div class="text-caption text-medium-emphasis mv-mono">{{ ev.dest_path || ev.file_path }}</div>
+                    <td class="min-w-0">
+                      <div class="font-weight-medium text-truncate" :title="ev.file_name || '-'">{{ ev.file_name || '-' }}</div>
+                      <div
+                        class="text-caption text-medium-emphasis mv-mono text-truncate"
+                        :title="ev.dest_path || ev.file_path || ''"
+                      >
+                        {{ ev.dest_path || ev.file_path }}
+                      </div>
                     </td>
                     <td class="text-no-wrap">
                       <VChip
@@ -1420,7 +1418,7 @@ onBeforeUnmount(() => {
       </template>
 
       <!-- ══════════════ Tab 4: 联动日志 ══════════════ -->
-      <template v-else>
+      <template v-else-if="activeTab === 'logs'">
         <div class="mv-table-card">
           <div class="mv-table-head">
             <div class="d-flex align-center ga-2">
@@ -1565,6 +1563,24 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </template>
+
+      <!-- ══════════════ Tab 2: 离线与转存（懒挂载 + v-show 保活防切页重载） ══════════════ -->
+      <div v-if="inboxMounted" v-show="activeTab === 'cloud_inbox'">
+        <CloudInboxPanel
+          ref="inboxRef"
+          :api="props.api"
+          :plugin-id="props.pluginId"
+          :config="config"
+          :drives="drives"
+          :path-pairs="allPathPairs"
+          :guard-at-risk="Boolean(guardRisk.at_risk)"
+          :active="activeTab === 'cloud_inbox'"
+          @notify="notify"
+          @pick-dir="p => openDirPicker(p.mode, p.path, p.storage, p.title, p.onPicked)"
+          @trigger-strm="handleInboxTriggerStrm"
+          @updated="loadOverview(true)"
+        />
+      </div>
     </template>
 
     <!-- 存为常用路径对弹窗 -->
@@ -2336,6 +2352,11 @@ onBeforeUnmount(() => {
   height: 50px;
   padding: 0 14px 0 18px;
   border-bottom: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
+}
+
+.mv-fixed-table :deep(table) {
+  table-layout: fixed;
+  width: 100%;
 }
 
 .mv-mobile-only {
