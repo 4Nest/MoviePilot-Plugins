@@ -1213,6 +1213,7 @@ def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() ->
             "season": 1,
             "wp_path": "/BT",
             "storage": "115-default",
+            "sync": True,
             "tasks": [
                 {"info_hash": "hash_ep1", "name": "[Yuuki] Saikyou Soubi - 01.mkv", "file_id": "d1"},
                 {"info_hash": "hash_ep2", "name": "[Yuuki] Saikyou Soubi - 02.mkv", "file_id": "d2"},

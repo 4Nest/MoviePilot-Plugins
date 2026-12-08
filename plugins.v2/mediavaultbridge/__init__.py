@@ -131,7 +131,7 @@ class MediaVaultBridge(_PluginBase):
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.8.0"
+    plugin_version = "1.8.1"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -556,8 +556,9 @@ class MediaVaultBridge(_PluginBase):
         task: Dict[str, Any],
         default_wp_path: str,
         storage: str,
+        dir_entries_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], str]:
-        """通过 MediaVault /files/cloud/browse 在 115 离线目录精准定位单条任务条目。"""
+        """通过 Muvyo /files/cloud/browse 在 115 离线目录精准定位单条任务条目（支持跨任务目录缓存）。"""
         parent_dir, candidate_paths = build_offline_task_candidate_paths(
             task=task,
             default_wp_path=default_wp_path,
@@ -569,12 +570,18 @@ class MediaVaultBridge(_PluginBase):
         def _search_in_dir(dir_path: str) -> Optional[Dict[str, Any]]:
             if not dir_path:
                 return None
-            try:
-                browsed = client.browse_cloud(path=dir_path, storage=storage, limit=200)
-            except Exception as err:
-                logger.debug(f"[MediaVaultBridge] 浏览 MV 115 目录失败 ({dir_path}): {err}")
-                return None
-            entries = self._extract_mv_cloud_entries(browsed)
+            entries: Optional[List[Dict[str, Any]]] = (
+                dir_entries_cache.get(dir_path) if isinstance(dir_entries_cache, dict) else None
+            )
+            if entries is None:
+                try:
+                    browsed = client.browse_cloud(path=dir_path, storage=storage, limit=200)
+                    entries = self._extract_mv_cloud_entries(browsed)
+                    if isinstance(dir_entries_cache, dict):
+                        dir_entries_cache[dir_path] = entries
+                except Exception as err:
+                    logger.debug(f"[MediaVaultBridge] 浏览 MV 115 目录失败 ({dir_path}): {err}")
+                    return None
             if want_fid:
                 for entry in entries:
                     if str(entry.get("file_id") or entry.get("id") or "").strip() == want_fid:
@@ -615,8 +622,9 @@ class MediaVaultBridge(_PluginBase):
         root_entry: Dict[str, Any],
         storage: str,
         max_depth: int = 6,
+        existing_names_cache: Optional[Dict[str, set]] = None,
     ) -> List[Dict[str, Any]]:
-        """递归收集单条离线任务下的全部云盘文件条目（跳过隐藏与回收站目录）。"""
+        """递归收集单条离线任务下的全部云盘文件条目（遇偶发网络超时重试 1 次并回填目录名缓存）。"""
         if not root_entry.get("is_dir"):
             return [root_entry]
 
@@ -626,12 +634,25 @@ class MediaVaultBridge(_PluginBase):
         def _walk(dir_path: str, depth: int) -> None:
             if depth > max_depth or not dir_path:
                 return
-            try:
-                browsed = client.browse_cloud(path=dir_path, storage=storage, limit=500)
-            except Exception as err:
-                logger.warning(f"[MediaVaultBridge] 遍历 115 任务子目录失败 ({dir_path}): {err}")
-                return
-            for entry in self._extract_mv_cloud_entries(browsed):
+            browsed = None
+            for attempt in range(2):
+                try:
+                    browsed = client.browse_cloud(path=dir_path, storage=storage, limit=500)
+                    break
+                except Exception as err:
+                    if attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                    logger.warning(f"[MediaVaultBridge] 遍历 115 任务子目录失败 ({dir_path}): {err}")
+                    return
+            entries = self._extract_mv_cloud_entries(browsed)
+            if isinstance(existing_names_cache, dict):
+                existing_names_cache[dir_path] = {
+                    str(e.get("name") or e.get("n") or "").strip().lower()
+                    for e in entries
+                    if str(e.get("name") or e.get("n") or "").strip()
+                }
+            for entry in entries:
                 name = str(entry.get("name") or entry.get("n") or "").strip()
                 if not name or name.startswith(".") or name.lower() in ignored_dirs:
                     continue
@@ -915,11 +936,19 @@ class MediaVaultBridge(_PluginBase):
             storage=task_storage,
         )
 
+        caches = shared_caches if isinstance(shared_caches, dict) else {}
+        dir_entries_cache: Dict[str, List[Dict[str, Any]]] = caches.setdefault("dir_entries", {})
+        cid_cache: Dict[str, str] = caches.setdefault("cid", {})
+        existing_names_cache: Dict[str, set] = caches.setdefault("existing", {})
+        media_cache: Dict[Tuple[Any, ...], Any] = caches.setdefault("media", {})
+        ep_cache: Dict[Tuple[Any, int], Any] = caches.setdefault("ep", {})
+
         root_entry, parent_dir = self._locate_mv_cloud_offline_entry(
             client=client,
             task=task,
             default_wp_path=default_wp,
             storage=task_storage,
+            dir_entries_cache=dir_entries_cache,
         )
         if not root_entry:
             msg = f"暂未在 115[{task_storage}] 找到离线产物（任务={task_label}，目录={default_wp or '未指定'}）"
@@ -942,7 +971,12 @@ class MediaVaultBridge(_PluginBase):
                     "target_path": explicit_target,
                 }
 
-        all_files = self._collect_mv_cloud_files(client=client, root_entry=root_entry, storage=task_storage)
+        all_files = self._collect_mv_cloud_files(
+            client=client,
+            root_entry=root_entry,
+            storage=task_storage,
+            existing_names_cache=existing_names_cache,
+        )
         media_exts = {ext.lower() for ext in (settings.RMT_MEDIAEXT or [])}
         sub_exts = {ext.lower() for ext in (settings.RMT_SUBEXT or [])}
         exclude_words = WordsHelper.get_merged_words(SystemConfigKey.TransferExcludeWords) or []
@@ -989,12 +1023,6 @@ class MediaVaultBridge(_PluginBase):
             transfer_type = "move"
         cleanup_empty = bool(od.get("neo_transfer_cleanup_empty_dir", True))
         mapping_rules = self._effective_mapping_rules(allow_remote=True)
-
-        caches = shared_caches if isinstance(shared_caches, dict) else {}
-        cid_cache: Dict[str, str] = caches.setdefault("cid", {})
-        existing_names_cache: Dict[str, set] = caches.setdefault("existing", {})
-        media_cache: Dict[Tuple[Any, ...], Any] = caches.setdefault("media", {})
-        ep_cache: Dict[Tuple[Any, int], Any] = caches.setdefault("ep", {})
 
         def _get_existing_names(dir_path: str) -> set:
             if dir_path not in existing_names_cache:
@@ -1198,12 +1226,17 @@ class MediaVaultBridge(_PluginBase):
             and not failed_msgs
         ):
             try:
-                rem_files = self._collect_mv_cloud_files(
-                    client=client,
-                    root_entry=root_entry,
-                    storage=task_storage,
-                )
-                if len(rem_files) == 0:
+                all_moved = len(all_files) > 0 and (moved_count + sub_moved_count) >= len(all_files)
+                if all_moved:
+                    is_empty = True
+                else:
+                    rem_files = self._collect_mv_cloud_files(
+                        client=client,
+                        root_entry=root_entry,
+                        storage=task_storage,
+                    )
+                    is_empty = len(rem_files) == 0
+                if is_empty:
                     client.delete_115([root_fid], storage=task_storage, delete_strm=False)
                     cleaned_empty_dir = True
             except Exception as err:
@@ -3353,93 +3386,110 @@ class MediaVaultBridge(_PluginBase):
         raw_tasks = payload.get("tasks")
         if isinstance(raw_tasks, list) and raw_tasks:
             od = self._config.get("offline_download") or {}
-            shared_caches: Dict[str, Dict[Any, Any]] = {}
-            ok_count = 0
-            fail_count = 0
-            media_all: List[Dict[str, Any]] = []
-            dest_dirs_seen = set()
-            dest_dirs_ordered: List[Tuple[str, str]] = []
-            results: List[Dict[str, Any]] = []
-            for raw_item in raw_tasks:
-                if not isinstance(raw_item, dict):
-                    continue
-                ih = str(raw_item.get("info_hash") or "").strip().lower()
-                nm = str(raw_item.get("name") or "").strip()
-                dp = str(raw_item.get("del_path") or "").strip()
-                if not ih and not nm and not dp:
-                    continue
-                st_slug = self._resolve_offline_storage(str(raw_item.get("storage") or default_storage))
-                task_item: Dict[str, Any] = {
-                    "info_hash": ih,
-                    "name": nm or ih,
-                    "file_id": str(raw_item.get("file_id") or "").strip(),
-                    "pick_code": str(raw_item.get("pick_code") or "").strip(),
-                    "del_path": dp,
-                    "wp_path": str(raw_item.get("wp_path") or default_wp_path).strip(),
-                    "storage": st_slug,
-                }
-                r = self._trigger_neo_cloud_transfer_for_task(
-                    task=task_item,
-                    client=client,
-                    target_path_override=target_override,
-                    source_label="手动批量",
-                    override_tmdbid=override_tmdbid,
-                    override_mtype=override_mtype,
-                    override_season=override_season,
-                    shared_caches=shared_caches,
-                    defer_strm=True,
-                )
-                results.append(r)
-                if r.get("status") == "ok":
-                    ok_count += 1
-                    if isinstance(r.get("media_items"), list):
-                        media_all.extend(r["media_items"])
-                    for d_dir in r.get("dest_dirs") or []:
-                        pair = (st_slug, d_dir)
-                        if d_dir and pair not in dest_dirs_seen:
-                            dest_dirs_seen.add(pair)
-                            dest_dirs_ordered.append(pair)
-                else:
-                    fail_count += 1
+            notify_flag = bool(payload.get("notify", True))
+            run_sync = bool(payload.get("sync", False)) or len(raw_tasks) == 1
 
-            strm_done_dirs = set()
-            if ok_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
-                for st_slug, d_dir in dest_dirs_ordered:
-                    done = self._trigger_cloud_dir_post_actions(
+            def _exec_batch() -> Dict[str, Any]:
+                shared_caches: Dict[str, Dict[Any, Any]] = {}
+                ok_count = 0
+                fail_count = 0
+                media_all: List[Dict[str, Any]] = []
+                dest_dirs_seen = set()
+                dest_dirs_ordered: List[Tuple[str, str]] = []
+                results: List[Dict[str, Any]] = []
+                for raw_item in raw_tasks:
+                    if not isinstance(raw_item, dict):
+                        continue
+                    ih = str(raw_item.get("info_hash") or "").strip().lower()
+                    nm = str(raw_item.get("name") or "").strip()
+                    dp = str(raw_item.get("del_path") or "").strip()
+                    if not ih and not nm and not dp:
+                        continue
+                    st_slug = self._resolve_offline_storage(str(raw_item.get("storage") or default_storage))
+                    task_item: Dict[str, Any] = {
+                        "info_hash": ih,
+                        "name": nm or ih,
+                        "file_id": str(raw_item.get("file_id") or "").strip(),
+                        "pick_code": str(raw_item.get("pick_code") or "").strip(),
+                        "del_path": dp,
+                        "wp_path": str(raw_item.get("wp_path") or default_wp_path).strip(),
+                        "storage": st_slug,
+                    }
+                    r = self._trigger_neo_cloud_transfer_for_task(
+                        task=task_item,
                         client=client,
-                        cloud_dir=d_dir,
-                        storage=st_slug,
-                        trigger_strm=True,
-                        trigger_scrape=False,
-                        source_label="手动批量整理",
+                        target_path_override=target_override,
+                        source_label="手动批量",
+                        override_tmdbid=override_tmdbid,
+                        override_mtype=override_mtype,
+                        override_season=override_season,
+                        shared_caches=shared_caches,
+                        defer_strm=True,
                     )
-                    if done:
-                        strm_done_dirs.add(d_dir)
+                    results.append(r)
+                    if r.get("status") == "ok":
+                        ok_count += 1
+                        if isinstance(r.get("media_items"), list):
+                            media_all.extend(r["media_items"])
+                        for d_dir in r.get("dest_dirs") or []:
+                            pair = (st_slug, d_dir)
+                            if d_dir and pair not in dest_dirs_seen:
+                                dest_dirs_seen.add(pair)
+                                dest_dirs_ordered.append(pair)
+                    else:
+                        fail_count += 1
+
+                strm_done_dirs = set()
+                if ok_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
+                    for st_slug, d_dir in dest_dirs_ordered:
+                        done = self._trigger_cloud_dir_post_actions(
+                            client=client,
+                            cloud_dir=d_dir,
+                            storage=st_slug,
+                            trigger_strm=True,
+                            trigger_scrape=False,
+                            source_label="手动批量整理",
+                        )
+                        if done:
+                            strm_done_dirs.add(d_dir)
+                    if strm_done_dirs:
+                        for m_it in media_all:
+                            if m_it.get("dest_dir") in strm_done_dirs:
+                                m_it["strm_generated"] = True
+
+                if ok_count > 0 and notify_flag and bool(od.get("notify_on_complete", True)):
+                    notice = format_offline_complete_notice(
+                        completed_tasks=[],
+                        transferred_media=media_all,
+                        extra_notes=[f"{fail_count} 项失败"] if fail_count else None,
+                    )
+                    self._send_notice(notice["title"], notice["text"], image=notice.get("image"))
+
+                msg = f"批量整理完成：成功 {ok_count} 项" + (f"，失败 {fail_count} 项" if fail_count else "")
                 if strm_done_dirs:
-                    for m_it in media_all:
-                        if m_it.get("dest_dir") in strm_done_dirs:
-                            m_it["strm_generated"] = True
-
-            if ok_count > 0 and bool(payload.get("notify", True)) and bool(od.get("notify_on_complete", True)):
-                notice = format_offline_complete_notice(
-                    completed_tasks=[],
-                    transferred_media=media_all,
-                    extra_notes=[f"{fail_count} 项失败"] if fail_count else None,
-                )
-                self._send_notice(notice["title"], notice["text"], image=notice.get("image"))
-
-            msg = f"批量整理完成：成功 {ok_count} 项" + (f"，失败 {fail_count} 项" if fail_count else "")
-            if strm_done_dirs:
-                msg += "，已生成 STRM"
-            return schemas.Response(
-                success=ok_count > 0,
-                message=msg,
-                data={
+                    msg += "，已生成 STRM"
+                return {
                     "ok_count": ok_count,
                     "fail_count": fail_count,
                     "dest_dirs": [d for _, d in dest_dirs_ordered],
                     "results": results,
-                },
+                    "message": msg,
+                }
+
+            if not run_sync:
+                worker = threading.Thread(target=_exec_batch, daemon=True)
+                worker.start()
+                return schemas.Response(
+                    success=True,
+                    message=f"已启动后台批量整理 {len(raw_tasks)} 项，完成后自动生成 STRM 并通知",
+                    data={"queued": len(raw_tasks), "async": True},
+                )
+
+            batch_res = _exec_batch()
+            return schemas.Response(
+                success=batch_res["ok_count"] > 0,
+                message=batch_res["message"],
+                data=batch_res,
             )
 
         info_hash = str(payload.get("info_hash") or "").strip().lower()
