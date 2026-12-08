@@ -129,7 +129,7 @@ class MediaVaultBridge(_PluginBase):
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾、STRM 体检清理闭环。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.6.0"
+    plugin_version = "1.6.1"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -1059,10 +1059,12 @@ class MediaVaultBridge(_PluginBase):
             and not failed_msgs
         ):
             try:
-                rem = self._extract_mv_cloud_entries(
-                    client.browse_cloud(path=root_path, storage=task_storage, limit=5)
+                rem_files = self._collect_mv_cloud_files(
+                    client=client,
+                    root_entry=root_entry,
+                    storage=task_storage,
                 )
-                if len(rem) == 0:
+                if len(rem_files) == 0:
                     client.delete_115([root_fid], storage=task_storage, delete_strm=False)
                     cleaned_empty_dir = True
             except Exception as err:
@@ -1403,6 +1405,12 @@ class MediaVaultBridge(_PluginBase):
                 )
             else:
                 try:
+                    # 等待上一单目录 STRM 异步生成空闲，避免多季/多作品连续触发被并发拒绝
+                    for _ in range(15):
+                        gen_st = client.strm_generate_status()
+                        if not isinstance(gen_st, dict) or not bool(gen_st.get("running")):
+                            break
+                        time.sleep(1.0)
                     client.strm_generate(
                         source_dir=mapped["cloud_dir"],
                         target_dir=mapped["strm_dir"],
@@ -1562,6 +1570,17 @@ class MediaVaultBridge(_PluginBase):
 
                 if watch_external and storage == default_storage:
                     default_wp = self._resolve_mv_offline_default_path(client=client, storage=storage)
+                    allowed_wp_ids: Optional[set] = None
+                    if default_wp and default_wp != "/":
+                        try:
+                            wp_browsed = client.browse_cloud(path=default_wp, storage=storage, limit=1)
+                            wp_cid = str(
+                                (wp_browsed.get("cid") if isinstance(wp_browsed, dict) else "") or ""
+                            ).strip()
+                            if wp_cid:
+                                allowed_wp_ids = {wp_cid}
+                        except Exception as err:
+                            logger.debug(f"[MediaVaultBridge] 解析监控离线目录 CID 失败 ({default_wp}): {err}")
                     ext_diff = diff_external_offline_tasks(
                         tasks=tasks,
                         seen_hashes=ext_seen_hashes,
@@ -1570,6 +1589,7 @@ class MediaVaultBridge(_PluginBase):
                         default_wp_path=default_wp,
                         storage=storage,
                         now_ts=now_ts,
+                        allowed_wp_path_ids=allowed_wp_ids,
                     )
                     ext_seen_hashes = ext_diff["next_seen"]
                     if not ext_initialized:
@@ -1579,11 +1599,14 @@ class MediaVaultBridge(_PluginBase):
                             "offline_download",
                             "info",
                             f"已建立外部离线任务基线（忽略历史 {ext_diff['baseline_seeded']} 条）",
-                            f"storage={storage}",
+                            f"storage={storage}" + (f"；仅监听目录={default_wp}" if default_wp else ""),
                         )
-                    elif ext_diff["completed"]:
-                        completed_all.extend(ext_diff["completed"])
-                        ext_dirty = True
+                    else:
+                        if ext_diff.get("skipped_other_dir"):
+                            ext_dirty = True
+                        if ext_diff["completed"]:
+                            completed_all.extend(ext_diff["completed"])
+                            ext_dirty = True
 
             neo_transfer_enabled = bool(od.get("trigger_neo_transfer", False))
             final_completed: List[Dict[str, Any]] = []

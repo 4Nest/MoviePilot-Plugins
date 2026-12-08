@@ -669,15 +669,18 @@ def diff_external_offline_tasks(
     storage: str = "115-default",
     max_seen: int = 1000,
     now_ts: Optional[float] = None,
+    allowed_wp_path_ids: Optional[set] = None,
 ) -> Dict[str, Any]:
     """
     识别非插件提交（如直接通过 MediaVault UI 提交）的新完成离线任务。
 
     首次执行（``initialized=False``）仅建立基线，将历史已完成/失败任务写入 ``next_seen`` 而不触发联动，
-    彻底防止回溯误整理历史旧文件。
+    彻底防止回溯误整理历史旧文件。当提供 ``allowed_wp_path_ids``（如 ``/BT`` 目录 CID）时，
+    携带非空 ``wp_path_id`` 且不在允许集合中的外部任务将静默记入 ``next_seen`` 并跳过，避免误整理其他目录或产生误报。
     """
     current_ts = now_ts if now_ts is not None else time.time()
     tracked = {str(h).strip().lower() for h in (tracked_hashes or set()) if str(h).strip()}
+    allowed_cids = {str(c).strip() for c in (allowed_wp_path_ids or set()) if str(c).strip()}
     next_seen: Dict[str, float] = {
         str(k).strip().lower(): float(v or 0.0)
         for k, v in (seen_hashes or {}).items()
@@ -685,6 +688,7 @@ def diff_external_offline_tasks(
     }
     completed: List[Dict[str, Any]] = []
     baseline_seeded = 0
+    skipped_other_dir = 0
 
     for item in tasks or []:
         if not isinstance(item, dict):
@@ -710,6 +714,12 @@ def diff_external_offline_tasks(
             next_seen[ih] = current_ts
             continue
 
+        wp_path_id = str(item.get("wp_path_id") or "").strip()
+        if allowed_cids and wp_path_id and wp_path_id not in allowed_cids:
+            next_seen[ih] = current_ts
+            skipped_other_dir += 1
+            continue
+
         del_path = normalize_posix_path(str(item.get("del_path") or ""))
         inferred_wp = normalize_posix_path(default_wp_path)
         if not inferred_wp and del_path and del_path.startswith("/") and del_path != "/":
@@ -724,6 +734,7 @@ def diff_external_offline_tasks(
                 "status_text": str(item.get("status_text") or "已完成"),
                 "file_id": str(item.get("file_id") or "").strip(),
                 "pick_code": str(item.get("pick_code") or "").strip(),
+                "wp_path_id": wp_path_id,
                 "del_path": del_path,
                 "wp_path": inferred_wp,
                 "storage": storage,
@@ -740,6 +751,7 @@ def diff_external_offline_tasks(
         "completed": completed,
         "next_seen": next_seen,
         "baseline_seeded": baseline_seeded,
+        "skipped_other_dir": skipped_other_dir,
     }
 
 

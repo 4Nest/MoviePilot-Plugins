@@ -1034,3 +1034,45 @@ def test_mv_cloud_proxy_transfer_renames_moves_subtitles_and_generates_strm() ->
         cloud="115-default",
         overwrite=False,
     )
+
+
+def test_external_offline_tasks_filter_by_watch_dir_cid() -> None:
+    """外部离线任务应按目标离线目录 CID（如 /BT）精准过滤，静默跳过其他目录任务。"""
+    tasks = [
+        {
+            "info_hash": "hash_bt_ok",
+            "name": "TargetShow.E01.mkv",
+            "status": 2,
+            "file_id": "fid_1",
+            "wp_path_id": "cid_bt_folder",
+        },
+        {
+            "info_hash": "hash_other_dir",
+            "name": "SomeBDMV.COMPLETE.BLURAY",
+            "status": 2,
+            "file_id": "fid_2",
+            "wp_path_id": "cid_cloud_download",
+        },
+        {
+            "info_hash": "hash_root_dir",
+            "name": "RootFile.mkv",
+            "status": 2,
+            "file_id": "fid_3",
+            "wp_path_id": "0",
+        },
+    ]
+    res = diff_external_offline_tasks(
+        tasks=tasks,
+        seen_hashes={},
+        initialized=True,
+        default_wp_path="/BT",
+        storage="115-default",
+        allowed_wp_path_ids={"cid_bt_folder"},
+        now_ts=1700000000.0,
+    )
+    assert len(res["completed"]) == 1
+    assert res["completed"][0]["info_hash"] == "hash_bt_ok"
+    assert res["completed"][0]["wp_path_id"] == "cid_bt_folder"
+    assert res["skipped_other_dir"] == 2
+    assert "hash_other_dir" in res["next_seen"]
+    assert "hash_root_dir" in res["next_seen"]
