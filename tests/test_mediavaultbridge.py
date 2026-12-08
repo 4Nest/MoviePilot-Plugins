@@ -1071,7 +1071,8 @@ def test_external_offline_tasks_filter_by_watch_dir_cid() -> None:
 
 
 def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> None:
-    """单作品多集离线入库通知应合并连续集数、附带海报、反引号包裹路径防 /Season 误高亮，并可被 TG Rich Message 渲染为紧凑卡片。"""
+    """单作品入库（含部分失败）、全失败离线与离线失败通知均应输出整齐展开的任务表与表内等宽目录，并通过 TG Rich HTML 校验。"""
+    from app.helper.notification_template_editor import validate_telegram_rich_html
     from app.modules.telegram.rich import build_rich_message
 
     media = [
@@ -1084,6 +1085,7 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
             "episode": 6,
             "size": 826977905,
             "image": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+            "orig_name": "[Sakurato] Nijuuseiki Denki Mokuroku [06].mkv",
             "dest_dir": "/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01",
             "dest_name": "二十世纪电气目录 - S01E06.mkv",
             "strm_generated": True,
@@ -1097,6 +1099,7 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
             "episode": 5,
             "size": 585548086,
             "image": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+            "orig_name": "[Sakurato] Nijuuseiki Denki Mokuroku [05].mkv",
             "dest_dir": "/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01",
             "dest_name": "二十世纪电气目录 - S01E05.mkv",
             "strm_generated": True,
@@ -1110,6 +1113,7 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
             "episode": 7,
             "size": 926344428,
             "image": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+            "orig_name": "[Sakurato] Nijuuseiki Denki Mokuroku [07].mkv",
             "dest_dir": "/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01",
             "dest_name": "二十世纪电气目录 - S01E07.mkv",
             "strm_generated": True,
@@ -1122,22 +1126,90 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
     assert "集数：S01E05–E07（共 3 集）" in notice["text"]
     assert "STRM：已生成" in notice["text"]
     assert "目录：/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01" in notice["text"]
+    assert "[Sakurato] Nijuuseiki Denki Mokuroku [05].mkv" in notice["text"]
 
-    # 验证可被 NEO Telegram Rich Message 编译为 4 列紧凑表格且目录落在 <code> 中（不触发 /Season 命令高亮）
+    # 1) 单作品全成功 Rich HTML 协议与排版校验：目录嵌在主表末行 <code> 内、无折叠块、任务按 E05→E06→E07 升序展开
+    rich_html = notice.get("telegram_rich_html") or ""
+    errors, warnings = validate_telegram_rich_html(rich_html)
+    assert errors == [], f"Rich HTML 校验失败: {errors}"
+    assert warnings == [], f"Rich HTML 存在警告: {warnings}"
     rich_payload, _ = build_rich_message(
         title=notice["title"],
         text=notice["text"],
         image_url=notice["image"],
+        rich_html=rich_html,
     )
     html = rich_payload.get("html") or ""
-    assert "<table" in html
+    assert "<details" not in html
     assert "<code>/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01</code>" in html
-    assert "`/media" not in html
     assert "https://image.tmdb.org/t/p/w780/backdrop.jpg" in html
+    assert html.index("S01E05") < html.index("S01E06") < html.index("S01E07")
+    assert "[Sakurato] Nijuuseiki Denki Mokuroku [05].mkv" in html
 
-    fail_notice = format_offline_failed_notice([{"name": "Demo.mkv", "status_text": "超时"}])
+    # 2) 单作品部分失败（如图 2 场景）：明确列出失败任务名与精简原因
+    partial_notice = format_offline_complete_notice(
+        completed_tasks=[],
+        transferred_media=media,
+        failed_items=[
+            {
+                "name": "[Sakurato] Nijuuseiki Denki Mokuroku [04].mkv",
+                "reason": "浏览 115 目录超时: HTTPConnectionPool Read timed out",
+                "size": 700_000_000,
+            }
+        ],
+    )
+    p_html = partial_notice["telegram_rich_html"]
+    p_errs, p_warns = validate_telegram_rich_html(p_html)
+    assert p_errs == [] and p_warns == []
+    assert "3 成功 · 1 失败" in p_html
+    assert "[Sakurato] Nijuuseiki Denki Mokuroku [04].mkv" in p_html
+    assert "目录读取超时" in p_html
+    assert "<details" not in p_html
+    assert "<footer>" in p_html
+
+    # 3) 全部识别失败离线完成（如图 1 场景）：/BT 包 <code> 不变蓝、状态去重聚合、任务 01..08 顺序全展开
+    raw_tasks = [
+        {
+            "info_hash": f"ih_{i}",
+            "name": f"[Yuuki] Saikyou Soubi - 0{i} [1080p x265 Ma10p AAC].mkv",
+            "size": 230 * 1024 * 1024,
+            "storage": "115-default",
+            "wp_path": "/BT",
+        }
+        for i in range(8, 0, -1)
+    ]
+    failed_all_items = [
+        {
+            "name": t["name"],
+            "reason": f"{t['name']}: 未识别到媒体信息",
+            "size": t["size"],
+        }
+        for t in raw_tasks
+    ]
+    unmatched_notice = format_offline_complete_notice(
+        completed_tasks=raw_tasks,
+        transferred_media=[],
+        failed_items=failed_all_items,
+    )
+    u_html = unmatched_notice["telegram_rich_html"]
+    u_errs, u_warns = validate_telegram_rich_html(u_html)
+    assert u_errs == [] and u_warns == []
+    assert "<details" not in u_html
+    assert "<code>/BT</code>" in u_html
+    assert "8 项未识别媒体信息" in u_html
+    # 按自然序 01 -> 08 排列且全部 8 条完整展示
+    assert u_html.index("Saikyou Soubi - 01") < u_html.index("Saikyou Soubi - 08")
+    assert "<code>01</code>" in u_html and "<code>08</code>" in u_html
+
+    # 4) 离线下载失败卡片
+    fail_notice = format_offline_failed_notice(
+        [{"name": "Demo.mkv", "status_text": "超时", "storage": "115-default", "wp_path": "/BT"}]
+    )
     assert fail_notice["title"] == "Muvyo 离线下载失败"
     assert "Demo.mkv" in fail_notice["text"]
+    f_errs, f_warns = validate_telegram_rich_html(fail_notice["telegram_rich_html"])
+    assert f_errs == [] and f_warns == []
+    assert "<code>/BT</code>" in fail_notice["telegram_rich_html"]
 
 
 def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() -> None:
@@ -1234,9 +1306,13 @@ def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() ->
     recs = plugin._get_offline_transfer_records()
     assert recs["hash_ep1"]["status"] == "ok"
     assert recs["hash_ep2"]["status"] == "ok"
-    # 合并发 1 条带海报双栏通知
+    # 合并发 1 条带海报双栏通知（含 telegram_rich_html 任务明细表）
     plugin._send_notice.assert_called_once()
     call_args = plugin._send_notice.call_args
     assert "测试番剧 (2026) 离线入库完成" == call_args.args[0]
     assert "S01E01–E02（共 2 集）" in call_args.args[1]
     assert call_args.kwargs.get("image") == "https://example.com/bg.jpg"
+    rich_html = call_args.kwargs.get("telegram_rich_html") or ""
+    assert "<code>S01E01</code>" in rich_html and "<code>S01E02</code>" in rich_html
+    assert "[Yuuki] Saikyou Soubi - 01.mkv" in rich_html
+    assert "<code>/media/Anime/日番/测试番剧 (2026) {tmdb-283692}/Season 01</code>" in rich_html

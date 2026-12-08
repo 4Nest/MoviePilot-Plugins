@@ -131,7 +131,7 @@ class MediaVaultBridge(_PluginBase):
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.8.1"
+    plugin_version = "1.8.2"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -1178,6 +1178,7 @@ class MediaVaultBridge(_PluginBase):
                         "episode": getattr(meta, "begin_episode", None),
                         "size": v_size,
                         "image": img_url,
+                        "orig_name": v_name,
                         "dest_dir": dest_parent,
                         "dest_name": dest_name,
                         "strm_generated": False,
@@ -1820,6 +1821,7 @@ class MediaVaultBridge(_PluginBase):
             post_notes: List[str] = []
             notice_extra_notes: List[str] = []
             transferred_media_all: List[Dict[str, Any]] = []
+            failed_items_all: List[Dict[str, Any]] = []
             deferred_strm_targets: List[Tuple[str, str]] = []
             deferred_strm_seen = set()
             shared_caches: Dict[str, Dict[Any, Any]] = {}
@@ -1830,6 +1832,8 @@ class MediaVaultBridge(_PluginBase):
 
             for item in completed_all:
                 ih = str(item.get("info_hash") or "").strip().lower()
+                item_name = str(item.get("name") or ih or "未命名任务")
+                item_size = int(item.get("size") or 0)
                 if neo_transfer_enabled:
                     t_res = self._trigger_neo_cloud_transfer_for_task(
                         task=item,
@@ -1855,9 +1859,15 @@ class MediaVaultBridge(_PluginBase):
                                 t_res["message"],
                             )
                             continue
-                        warn_note = f"定位超时({item.get('name') or ih})"
+                        warn_note = f"定位超时({item_name})"
                         post_notes.append(f"NEO{warn_note}")
-                        notice_extra_notes.append(warn_note)
+                        failed_items_all.append(
+                            {
+                                "name": item_name,
+                                "reason": "未在 115 离线目录定位到文件",
+                                "size": item_size,
+                            }
+                        )
                         if ih:
                             self._save_offline_transfer_record(
                                 info_hash=ih,
@@ -1878,6 +1888,15 @@ class MediaVaultBridge(_PluginBase):
                             post_notes.append(note)
                         if isinstance(t_res.get("media_items"), list):
                             transferred_media_all.extend(t_res["media_items"])
+                        for sub_err in t_res.get("failed") or []:
+                            sub_text = str(sub_err or "").strip()
+                            if not sub_text:
+                                continue
+                            if ": " in sub_text:
+                                s_name, s_reason = sub_text.split(": ", 1)
+                            else:
+                                s_name, s_reason = item_name, sub_text
+                            failed_items_all.append({"name": s_name.strip(), "reason": s_reason.strip(), "size": 0})
                         if use_batch_strm:
                             item_st = str(item.get("storage") or default_storage)
                             for d_dir in t_res.get("dest_dirs") or []:
@@ -1891,6 +1910,13 @@ class MediaVaultBridge(_PluginBase):
                         # 去掉前置文件名，保留核心原因便于同作品多集去重汇总
                         short_reason = raw_err.split(": ", 1)[1] if ": " in raw_err else raw_err
                         failed_reason_counts[short_reason] = failed_reason_counts.get(short_reason, 0) + 1
+                        failed_items_all.append(
+                            {
+                                "name": item_name,
+                                "reason": short_reason,
+                                "size": item_size,
+                            }
+                        )
                 final_completed.append(item)
 
             if use_batch_strm and deferred_strm_targets:
@@ -1914,7 +1940,6 @@ class MediaVaultBridge(_PluginBase):
             for reason_text, cnt in failed_reason_counts.items():
                 summary_reason = f"{cnt} 项{reason_text}" if cnt > 1 else reason_text
                 post_notes.append(f"NEO整理失败({summary_reason[:48]})")
-                notice_extra_notes.append(f"{summary_reason}（可在插件「离线与转存」指定 TMDB ID 重试）")
 
             self._save_offline_tracker(next_tracker)
             if ext_dirty:
@@ -1957,11 +1982,13 @@ class MediaVaultBridge(_PluginBase):
                         completed_tasks=final_completed,
                         transferred_media=transferred_media_all,
                         extra_notes=notice_extra_notes,
+                        failed_items=failed_items_all,
                     )
                     self._send_notice(
                         notice["title"],
                         notice["text"],
                         image=notice.get("image"),
+                        telegram_rich_html=notice.get("telegram_rich_html"),
                     )
 
             if failed_all:
@@ -1977,7 +2004,11 @@ class MediaVaultBridge(_PluginBase):
                 )
                 if od.get("notify_on_complete", True):
                     fail_notice = format_offline_failed_notice(failed_all)
-                    self._send_notice(fail_notice["title"], fail_notice["text"])
+                    self._send_notice(
+                        fail_notice["title"],
+                        fail_notice["text"],
+                        telegram_rich_html=fail_notice.get("telegram_rich_html"),
+                    )
 
             return {
                 "success": True,
@@ -1991,8 +2022,14 @@ class MediaVaultBridge(_PluginBase):
         finally:
             self._offline_watch_lock.release()
 
-    def _send_notice(self, title: str, text: str, image: Optional[str] = None) -> None:
-        """按全局通知开关发送 MoviePilot 系统消息（支持可选海报图）。"""
+    def _send_notice(
+        self,
+        title: str,
+        text: str,
+        image: Optional[str] = None,
+        telegram_rich_html: Optional[str] = None,
+    ) -> None:
+        """按全局通知开关发送 MoviePilot 系统消息（支持可选海报图与 NEO Telegram Rich HTML）。"""
         if not self._config.get("notify", True):
             return
         try:
@@ -2003,6 +2040,11 @@ class MediaVaultBridge(_PluginBase):
             }
             if image:
                 kwargs["image"] = image
+            if telegram_rich_html:
+                notif_cls = getattr(schemas, "Notification", None)
+                notif_fields = getattr(notif_cls, "model_fields", None) or getattr(notif_cls, "__fields__", {})
+                if isinstance(notif_fields, dict) and "telegram_rich_html" in notif_fields:
+                    kwargs["telegram_rich_html"] = telegram_rich_html
             self.post_message(**kwargs)
         except Exception as err:
             logger.warning(f"[MediaVaultBridge] 发送通知失败: {err}")
@@ -3394,6 +3436,8 @@ class MediaVaultBridge(_PluginBase):
                 ok_count = 0
                 fail_count = 0
                 media_all: List[Dict[str, Any]] = []
+                batch_tasks: List[Dict[str, Any]] = []
+                failed_items: List[Dict[str, Any]] = []
                 dest_dirs_seen = set()
                 dest_dirs_ordered: List[Tuple[str, str]] = []
                 results: List[Dict[str, Any]] = []
@@ -3409,12 +3453,14 @@ class MediaVaultBridge(_PluginBase):
                     task_item: Dict[str, Any] = {
                         "info_hash": ih,
                         "name": nm or ih,
+                        "size": int(raw_item.get("size") or 0),
                         "file_id": str(raw_item.get("file_id") or "").strip(),
                         "pick_code": str(raw_item.get("pick_code") or "").strip(),
                         "del_path": dp,
                         "wp_path": str(raw_item.get("wp_path") or default_wp_path).strip(),
                         "storage": st_slug,
                     }
+                    batch_tasks.append(task_item)
                     r = self._trigger_neo_cloud_transfer_for_task(
                         task=task_item,
                         client=client,
@@ -3431,6 +3477,15 @@ class MediaVaultBridge(_PluginBase):
                         ok_count += 1
                         if isinstance(r.get("media_items"), list):
                             media_all.extend(r["media_items"])
+                        for sub_err in r.get("failed") or []:
+                            sub_text = str(sub_err or "").strip()
+                            if not sub_text:
+                                continue
+                            if ": " in sub_text:
+                                s_name, s_reason = sub_text.split(": ", 1)
+                            else:
+                                s_name, s_reason = task_item["name"], sub_text
+                            failed_items.append({"name": s_name.strip(), "reason": s_reason.strip(), "size": 0})
                         for d_dir in r.get("dest_dirs") or []:
                             pair = (st_slug, d_dir)
                             if d_dir and pair not in dest_dirs_seen:
@@ -3438,6 +3493,15 @@ class MediaVaultBridge(_PluginBase):
                                 dest_dirs_ordered.append(pair)
                     else:
                         fail_count += 1
+                        raw_err = str(r.get("message") or "整理失败").strip()
+                        short_reason = raw_err.split(": ", 1)[1] if ": " in raw_err else raw_err
+                        failed_items.append(
+                            {
+                                "name": task_item["name"],
+                                "reason": short_reason,
+                                "size": task_item["size"],
+                            }
+                        )
 
                 strm_done_dirs = set()
                 if ok_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
@@ -3459,11 +3523,16 @@ class MediaVaultBridge(_PluginBase):
 
                 if ok_count > 0 and notify_flag and bool(od.get("notify_on_complete", True)):
                     notice = format_offline_complete_notice(
-                        completed_tasks=[],
+                        completed_tasks=batch_tasks,
                         transferred_media=media_all,
-                        extra_notes=[f"{fail_count} 项失败"] if fail_count else None,
+                        failed_items=failed_items,
                     )
-                    self._send_notice(notice["title"], notice["text"], image=notice.get("image"))
+                    self._send_notice(
+                        notice["title"],
+                        notice["text"],
+                        image=notice.get("image"),
+                        telegram_rich_html=notice.get("telegram_rich_html"),
+                    )
 
                 msg = f"批量整理完成：成功 {ok_count} 项" + (f"，失败 {fail_count} 项" if fail_count else "")
                 if strm_done_dirs:

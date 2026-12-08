@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import html as html_utils
 import re
 import time
 from dataclasses import asdict, dataclass
@@ -831,7 +832,89 @@ def _format_size_human(size_bytes: int) -> str:
     return f"{val} B"
 
 
-def _format_season_episode_summary(items: List[Dict[str, Any]]) -> str:
+def _visual_width(text: str) -> int:
+    """估算字符串视觉宽度（东亚宽字符与 Emoji 计 2，ASCII 计 1），用于 4 列网格对齐判定。"""
+    return sum(2 if ord(ch) > 0x7F else 1 for ch in str(text or ""))
+
+
+def _natural_sort_key(text: str) -> List[Any]:
+    """数字感知自然排序键，使 01..08..10 顺序整齐排列。"""
+    parts = re.split(r"(\d+)", str(text or "").strip().lower())
+    return [int(p) if p.isdigit() else p for p in parts]
+
+
+def _short_task_label(raw_name: str) -> str:
+    """提取干净的任务展示名（去除前导目录，保留原始文件名不截断乱码）。"""
+    cleaned = str(raw_name or "").strip().replace("\\", "/")
+    if not cleaned:
+        return "-"
+    if "/" in cleaned:
+        leaf = cleaned.rstrip("/").rsplit("/", 1)[-1].strip()
+        if leaf:
+            return leaf
+    return cleaned
+
+
+def _clean_failure_reason(raw_reason: str, task_name: str = "") -> str:
+    """清洗并精简失败原因（去除重复前置文件名与冗长异常堆栈）。"""
+    text = str(raw_reason or "").strip()
+    if not text:
+        return "整理失败"
+    # 去除 "文件名: 原因" 或 "文件名：原因" 中的前置文件名
+    for sep in (": ", "："):
+        if sep in text:
+            head, tail = text.split(sep, 1)
+            head_clean = head.strip()
+            tail_clean = tail.strip()
+            if tail_clean and (
+                (task_name and head_clean.lower() == _short_task_label(task_name).lower())
+                or head_clean.lower().endswith((".mkv", ".mp4", ".avi", ".ts", ".mov", ".wmv", ".iso"))
+                or head_clean.startswith("[")
+            ):
+                text = tail_clean
+                break
+    # 去掉内嵌的提示后缀，避免与底部 footer 重复
+    text = re.sub(r"（可在插件.*?重试）$", "", text).strip()
+    lowered = text.lower()
+    if "read timed out" in lowered or "timed out" in lowered or "timeout" in lowered:
+        if "浏览" in text or "browse" in lowered or "目录" in text:
+            return "目录读取超时"
+        return "请求超时"
+    if "未识别" in text:
+        return "未识别媒体信息"
+    if "未定位" in text or "未在 115" in text:
+        return "未在 115 目录定位"
+    if len(text) > 42:
+        return text[:40].rstrip(" ，,;；:：") + "…"
+    return text
+
+
+def _summarize_failure_reasons(failed_items: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    """
+    聚合失败原因，返回 ``(summary_text, all_same_reason)``。
+
+    同批失败原因相同时去重汇总为紧凑短语（如 ``8 项未识别媒体信息``），避免重复刷屏。
+    """
+    counts: Dict[str, int] = {}
+    order: List[str] = []
+    for item in failed_items:
+        reason = _clean_failure_reason(str(item.get("reason") or ""), str(item.get("name") or ""))
+        if reason not in counts:
+            counts[reason] = 0
+            order.append(reason)
+        counts[reason] += 1
+    if not order:
+        return "", True
+    parts = [f"{counts[r]} 项{r}" if counts[r] > 1 else r for r in order[:2]]
+    if len(order) > 2:
+        parts.append(f"等 {len(order)} 类原因")
+    return "；".join(parts), len(order) == 1
+
+
+def _format_season_episode_summary(
+    items: List[Dict[str, Any]],
+    include_count: bool = True,
+) -> str:
     """将多集 (season, episode) 列表压缩为紧凑范围描述（如 S01E05–E07（共 3 集））。"""
     by_season: Dict[int, List[int]] = {}
     for it in items:
@@ -865,25 +948,140 @@ def _format_season_episode_summary(items: List[Dict[str, Any]]) -> str:
         parts.append(f"S{se_num:02d}" + "、".join(ranges))
 
     joined = " / ".join(parts)
-    if total_eps > 1:
+    if include_count and total_eps > 1:
         return f"{joined}（共 {total_eps} 集）"
     return joined
+
+
+def _format_single_ep_badge(item: Dict[str, Any]) -> str:
+    """将单条媒体的季集信息格式化为紧凑等宽徽章（如 S01E01）。"""
+    ep = item.get("episode")
+    if ep is None:
+        return ""
+    try:
+        ep_num = int(ep)
+        se_num = int(item.get("season") if item.get("season") is not None else 1)
+    except (TypeError, ValueError):
+        return ""
+    return f"S{se_num:02d}E{ep_num:02d}"
+
+
+def _esc(text: Any) -> str:
+    """HTML 安全转义辅助函数。"""
+    return html_utils.escape(str(text if text is not None else ""), quote=True)
+
+
+def _format_dirs_code_html(dirs: List[str]) -> str:
+    """将目录列表格式化为等宽 <code> 块，防止 Telegram 将 /BT 或 /Season 高亮为斜杠命令。"""
+    clean_dirs = [str(d).strip() for d in dirs if str(d).strip()]
+    if not clean_dirs:
+        return ""
+    if len(clean_dirs) == 1:
+        return f"<code>{_esc(clean_dirs[0])}</code>"
+    shown = [f"<code>{_esc(d)}</code>" for d in clean_dirs[:2]]
+    if len(clean_dirs) > 2:
+        shown.append(f"<i>等共 {len(clean_dirs)} 个目录</i>")
+    return "<br>".join(shown)
+
+
+def _render_meta_grid_html(
+    short_cells: List[Tuple[str, str]],
+    wide_rows: List[Tuple[str, str]],
+) -> str:
+    """
+    将元信息字段渲染为严格对齐的 Telegram Rich HTML 紧凑表格：
+    - 当具备至少 2 个短字段时采用 4 列双对对称布局，宽字段以 ``colspan="3"`` 跨整行；
+    - 字段较少时自动降为清爽 2 列斑马纹表，确保绝无错列或空白列。
+    """
+    use_four_col = len(short_cells) >= 2 and (len(short_cells) + len(wide_rows)) >= 3
+    rows_html: List[str] = []
+    if use_four_col:
+        pair_end = (len(short_cells) // 2) * 2
+        for idx in range(0, pair_end, 2):
+            k1, v1 = short_cells[idx]
+            k2, v2 = short_cells[idx + 1]
+            rows_html.append(
+                f"<tr><td>{_esc(k1)}</td><td>{v1}</td>"
+                f"<td>{_esc(k2)}</td><td>{v2}</td></tr>"
+            )
+        if pair_end < len(short_cells):
+            rk, rv = short_cells[-1]
+            rows_html.append(f'<tr><td>{_esc(rk)}</td><td colspan="3">{rv}</td></tr>')
+        for wk, wv in wide_rows:
+            rows_html.append(f'<tr><td>{_esc(wk)}</td><td colspan="3">{wv}</td></tr>')
+    else:
+        for k, v in list(short_cells) + list(wide_rows):
+            rows_html.append(f"<tr><td>{_esc(k)}</td><td>{v}</td></tr>")
+    return f'<table bordered striped compact>{"".join(rows_html)}</table>'
+
+
+def _render_task_table_html(
+    rows: List[Tuple[str, str]],
+    *,
+    col1_header: str = "#",
+    col2_header: str = "任务",
+    title_label: str = "任务明细",
+    total_count: Optional[int] = None,
+    max_rows: int = 12,
+) -> Tuple[str, int]:
+    """渲染默认直接展开的斑马纹任务明细表，返回 ``(html_block, omitted_count)``。"""
+    if not rows:
+        return "", 0
+    total = total_count if total_count is not None else len(rows)
+    shown = rows[:max_rows]
+    omitted = max(0, total - len(shown))
+    col2_title = f"{title_label}（{total} 项）" if total > 1 else (title_label or col2_header)
+    body_rows = [
+        f'<tr><td align="center">{badge_html}</td><td align="left">{desc_html}</td></tr>'
+        for badge_html, desc_html in shown
+    ]
+    table_html = (
+        "<table bordered striped compact>"
+        f'<tr><th align="center">{_esc(col1_header)}</th><th align="left">{_esc(col2_title)}</th></tr>'
+        f'{"".join(body_rows)}'
+        "</table>"
+    )
+    return table_html, omitted
+
+
+def _normalize_failed_items(failed_items: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """规范化并按自然序排列失败任务列表。"""
+    normalized: List[Dict[str, Any]] = []
+    for raw in failed_items or []:
+        if not isinstance(raw, dict):
+            continue
+        name = _short_task_label(str(raw.get("name") or raw.get("info_hash") or ""))
+        if not name or name == "-":
+            continue
+        reason = _clean_failure_reason(str(raw.get("reason") or raw.get("status_text") or ""), name)
+        normalized.append(
+            {
+                "name": name,
+                "reason": reason,
+                "size": int(raw.get("size") or 0),
+            }
+        )
+    normalized.sort(key=lambda x: _natural_sort_key(x["name"]))
+    return normalized
 
 
 def format_offline_complete_notice(
     completed_tasks: List[Dict[str, Any]],
     transferred_media: Optional[List[Dict[str, Any]]] = None,
     extra_notes: Optional[List[str]] = None,
+    failed_items: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    组装适配 MoviePilot Telegram Rich Message 双栏卡片与通用渠道的离线完成通知。
+    组装离线完成 / 入库完成通知（同步输出通用纯文本 ``text`` 与 Telegram Rich HTML ``telegram_rich_html``）。
 
-    - 已由 NEO 识别整理时按作品聚合展示（带海报、分类、合并集数、总体积、STRM 状态与反引号目录，
-      避免裸 `/Season` 触发 Telegram 斜杠命令蓝字高亮）；
-    - 未启用自动整理时展示精简离线汇总卡片。
+    设计原则：
+    - 目录统一以等宽 ``<code>`` 嵌在顶部主信息表最末行（绝不单独折叠成割裂块，绝不触发 ``/BT``、``/Season`` 蓝字斜杠命令）；
+    - 任务清单默认以紧凑斑马纹表格直接展开展示，按季集/自然序排列，清晰标出成功集号与失败项具体原因。
     """
     media_list = [m for m in (transferred_media or []) if isinstance(m, dict) and m.get("title")]
     notes = [str(n).strip() for n in (extra_notes or []) if str(n).strip()]
+    norm_failed = _normalize_failed_items(failed_items)
+    max_task_rows = 12
 
     if media_list:
         groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
@@ -900,6 +1098,7 @@ def format_offline_complete_notice(
         if total_size <= 0:
             total_size = sum(int(t.get("size") or 0) for t in (completed_tasks or []) if isinstance(t, dict))
         any_strm = any(bool(m.get("strm_generated")) for m in media_list)
+        strm_label = "已生成" if any_strm else "未触发"
 
         if len(group_order) == 1:
             show_title, show_year = group_order[0]
@@ -909,94 +1108,372 @@ def format_offline_complete_notice(
             mtype = str(first.get("media_type") or "").strip()
             mcat = str(first.get("category") or "").strip()
             cat_text = " / ".join(p for p in (mtype, mcat) if p) or "媒体库"
-            ep_summary = _format_season_episode_summary(media_list)
+            ep_compact = _format_season_episode_summary(media_list, include_count=False)
+            ep_full = _format_season_episode_summary(media_list, include_count=True)
             size_text = _format_size_human(total_size)
-            dest_dirs = list(dict.fromkeys(str(m.get("dest_dir") or "").strip() for m in media_list if m.get("dest_dir")))
+            dest_dirs = list(
+                dict.fromkeys(str(m.get("dest_dir") or "").strip() for m in media_list if m.get("dest_dir"))
+            )
 
-            lines = [f"分类：{cat_text}"]
-            if ep_summary:
-                lines.append(f"集数：{ep_summary}")
-            elif len(media_list) > 1:
-                lines.append(f"数量：{len(media_list)} 个视频")
+            # 1) 顶部主信息表（短字段成对对称，目录工整收尾在末行）
+            short_cells: List[Tuple[str, str]] = [("分类", _esc(cat_text))]
             if size_text:
-                lines.append(f"大小：{size_text}")
-            lines.append(f"STRM：{'已生成' if any_strm else '未触发'}")
-            if not ep_summary and len(media_list) == 1 and first.get("dest_name"):
-                lines.append(f"文件：{first['dest_name']}")
+                short_cells.append(("大小", f"<b>{_esc(size_text)}</b>"))
+            wide_rows: List[Tuple[str, str]] = []
+
+            if norm_failed:
+                short_cells.append(("进度", f"<b>{len(media_list)} 成功 · {len(norm_failed)} 失败</b>"))
+                short_cells.append(("STRM", f"<b>{strm_label}</b>"))
+                if ep_compact:
+                    wide_rows.append(("集数", f"<code>{_esc(ep_compact)}</code>"))
+            elif ep_compact and _visual_width(ep_compact) <= 14:
+                short_cells.append(("集数", f"<code>{_esc(ep_compact)}</code>"))
+                short_cells.append(("STRM", f"<b>{strm_label}</b>"))
+            else:
+                unit = "集" if ep_compact else "项"
+                short_cells.append(("数量", f"<b>{len(media_list)} {unit}</b>"))
+                short_cells.append(("STRM", f"<b>{strm_label}</b>"))
+                if ep_compact:
+                    wide_rows.append(("集数", f"<code>{_esc(ep_compact)}</code>"))
+
+            if dest_dirs:
+                wide_rows.append(("目录", _format_dirs_code_html(dest_dirs)))
+            if notes:
+                wide_rows.append(("备注", _esc("；".join(notes[:2]))))
+
+            # 2) 任务明细行（按季集升序排成功项，失败项醒目标注具体任务与原因）
+            sorted_media = sorted(
+                media_list,
+                key=lambda x: (
+                    int(x.get("season")) if x.get("season") is not None else 9999,
+                    int(x.get("episode")) if x.get("episode") is not None else 9999,
+                    _natural_sort_key(str(x.get("orig_name") or x.get("dest_name") or "")),
+                ),
+            )
+            has_ep_badge = any(bool(_format_single_ep_badge(m)) for m in sorted_media)
+            ok_rows: List[Tuple[str, str]] = []
+            plain_task_lines: List[str] = []
+            for m in sorted_media:
+                badge = _format_single_ep_badge(m)
+                task_name = _short_task_label(str(m.get("orig_name") or m.get("dest_name") or show_title))
+                m_size = _format_size_human(int(m.get("size") or 0))
+                badge_html = f"<code>{_esc(badge)}</code>" if badge else "✅"
+                desc_html = _esc(task_name) + (f" · <i>{_esc(m_size)}</i>" if m_size else "")
+                ok_rows.append((badge_html, desc_html))
+                plain_prefix = f"✅ {badge} " if badge else "✅ "
+                plain_task_lines.append(f"{plain_prefix}{task_name}" + (f" ({m_size})" if m_size else ""))
+
+            fail_rows: List[Tuple[str, str]] = []
+            for f_item in norm_failed:
+                f_name = f_item["name"]
+                f_reason = f_item["reason"]
+                fail_rows.append(("❌", f"{_esc(f_name)} · <i>{_esc(f_reason)}</i>"))
+                plain_task_lines.append(f"❌ {f_name}（{f_reason}）")
+
+            total_tasks = len(ok_rows) + len(fail_rows)
+            if total_tasks > max_task_rows and fail_rows:
+                # 优先完整保留失败项，剩余配额分配给成功项
+                keep_ok = max(0, max_task_rows - len(fail_rows))
+                display_rows = ok_rows[:keep_ok] + fail_rows[:max_task_rows]
+            else:
+                display_rows = ok_rows + fail_rows
+
+            task_html, omitted = _render_task_table_html(
+                display_rows,
+                col1_header="集数" if has_ep_badge else "状态",
+                col2_header="任务",
+                title_label="任务明细",
+                total_count=total_tasks,
+                max_rows=max_task_rows,
+            )
+
+            html_blocks = [
+                f"<p><b>🎬 {_esc(display_title)}</b> · 离线入库完成</p>",
+                _render_meta_grid_html(short_cells, wide_rows),
+            ]
+            if task_html:
+                html_blocks.append(task_html)
+            footer_parts: List[str] = []
+            if omitted > 0:
+                footer_parts.append(f"其余 {omitted} 项已省略（共 {total_tasks} 项）")
+            if norm_failed:
+                footer_parts.append("失败项可在 Muvyo 面板「离线与转存」指定 TMDB ID 重试")
+            if footer_parts:
+                html_blocks.append(f"<footer>{_esc(' · '.join(footer_parts))}</footer>")
+
+            # 通用纯文本通道（企业微信 / Bark / 通知中心）
+            plain_lines = [f"分类：{cat_text}"]
+            if ep_full:
+                plain_lines.append(f"集数：{ep_full}")
+            elif len(media_list) > 1:
+                plain_lines.append(f"数量：{len(media_list)} 个视频")
+            if size_text:
+                plain_lines.append(f"大小：{size_text}")
+            if norm_failed:
+                plain_lines.append(f"进度：{len(media_list)} 成功 / {len(norm_failed)} 失败")
+            plain_lines.append(f"STRM：{strm_label}")
             if dest_dirs:
                 dir_display = dest_dirs[0] if len(dest_dirs) == 1 else "、".join(dest_dirs[:2])
-                lines.append(f"目录：{dir_display}")
+                plain_lines.append(f"目录：{dir_display}")
             if notes:
-                lines.append(f"备注：{'；'.join(notes[:3])}")
-            return {"title": title, "text": "\n".join(lines), "image": first_image or None}
+                plain_lines.append(f"备注：{'；'.join(notes[:2])}")
+            if plain_task_lines:
+                shown_plain = plain_task_lines[:max_task_rows]
+                if len(plain_task_lines) > max_task_rows:
+                    shown_plain.append(f"… 等共 {len(plain_task_lines)} 项")
+                plain_lines.append("任务：\n" + "\n".join(shown_plain))
+
+            return {
+                "title": title,
+                "text": "\n".join(plain_lines),
+                "image": first_image or None,
+                "telegram_rich_html": "\n".join(html_blocks),
+            }
 
         # 多部不同作品汇总
         title = f"Muvyo 离线入库完成（{len(group_order)} 部 · {len(media_list)} 项）"
         size_text = _format_size_human(total_size)
-        lines = [
-            f"入库：{len(group_order)} 部 / {len(media_list)} 个视频",
-            f"STRM：{'已生成' if any_strm else '未触发'}",
+        short_cells = [
+            ("作品", f"<b>{len(group_order)} 部</b>"),
+            ("入库", f"<b>{len(media_list)} 项</b>"),
         ]
         if size_text:
-            lines.append(f"大小：{size_text}")
+            short_cells.append(("大小", f"<b>{_esc(size_text)}</b>"))
+        short_cells.append(("STRM", f"<b>{strm_label}</b>"))
+        wide_rows = []
+        if norm_failed:
+            fail_summary, _ = _summarize_failure_reasons(norm_failed)
+            wide_rows.append(("失败", f"<b>{len(norm_failed)} 项</b>（{_esc(fail_summary)}）"))
+        all_dest_dirs = list(
+            dict.fromkeys(str(m.get("dest_dir") or "").strip() for m in media_list if m.get("dest_dir"))
+        )
+        if all_dest_dirs:
+            wide_rows.append(("目录", _format_dirs_code_html(all_dest_dirs)))
         if notes:
-            lines.append(f"备注：{'；'.join(notes[:3])}")
-        detail_lines: List[str] = []
-        for g_title, g_year in group_order[:6]:
+            wide_rows.append(("备注", _esc("；".join(notes[:2]))))
+
+        group_rows: List[Tuple[str, str]] = []
+        plain_detail_lines: List[str] = []
+        for idx, (g_title, g_year) in enumerate(group_order, start=1):
             g_items = groups[(g_title, g_year)]
             g_label = f"{g_title} ({g_year})" if g_year else g_title
-            g_ep = _format_season_episode_summary(g_items)
+            g_ep = _format_season_episode_summary(g_items, include_count=False)
             g_size = _format_size_human(sum(int(x.get("size") or 0) for x in g_items))
-            meta_parts = [p for p in (g_ep or (f"{len(g_items)} 个视频" if len(g_items) > 1 else ""), g_size) if p]
-            detail_lines.append(f"- {g_label}" + (f" · {' · '.join(meta_parts)}" if meta_parts else ""))
-        if len(group_order) > 6:
-            detail_lines.append(f"- 等共 {len(group_order)} 部作品")
-        lines.append("清单：\n" + "\n".join(detail_lines))
-        return {"title": title, "text": "\n".join(lines), "image": first_image or None}
+            meta_parts = [p for p in (g_ep or (f"{len(g_items)} 项" if len(g_items) > 1 else ""), g_size) if p]
+            desc = f"<b>{_esc(g_label)}</b>" + (f" · <i>{_esc(' · '.join(meta_parts))}</i>" if meta_parts else "")
+            group_rows.append((f"<code>{idx:02d}</code>", desc))
+            plain_detail_lines.append(f"✅ {g_label}" + (f" · {' · '.join(meta_parts)}" if meta_parts else ""))
+        for f_item in norm_failed:
+            group_rows.append(("❌", f"{_esc(f_item['name'])} · <i>{_esc(f_item['reason'])}</i>"))
+            plain_detail_lines.append(f"❌ {f_item['name']}（{f_item['reason']}）")
 
-    # 未启用自动整理或无媒体详情的纯离线完成卡片
-    count = len(completed_tasks or [])
-    total_size = sum(int(t.get("size") or 0) for t in (completed_tasks or []) if isinstance(t, dict))
+        task_html, omitted = _render_task_table_html(
+            group_rows,
+            col1_header="#",
+            col2_header="作品 / 任务",
+            title_label="入库明细",
+            total_count=len(group_rows),
+            max_rows=max_task_rows,
+        )
+        html_blocks = [
+            f"<p><b>🎬 Muvyo 离线入库完成</b> · {len(group_order)} 部共 {len(media_list)} 项</p>",
+            _render_meta_grid_html(short_cells, wide_rows),
+        ]
+        if task_html:
+            html_blocks.append(task_html)
+        footer_parts = []
+        if omitted > 0:
+            footer_parts.append(f"其余 {omitted} 项已省略")
+        if norm_failed:
+            footer_parts.append("失败项可在 Muvyo 面板「离线与转存」指定 TMDB ID 重试")
+        if footer_parts:
+            html_blocks.append(f"<footer>{_esc(' · '.join(footer_parts))}</footer>")
+
+        plain_lines = [
+            f"入库：{len(group_order)} 部 / {len(media_list)} 个视频",
+            f"STRM：{strm_label}",
+        ]
+        if size_text:
+            plain_lines.append(f"大小：{size_text}")
+        if norm_failed:
+            plain_lines.append(f"失败：{len(norm_failed)} 项")
+        if notes:
+            plain_lines.append(f"备注：{'；'.join(notes[:2])}")
+        if plain_detail_lines:
+            plain_lines.append("清单：\n" + "\n".join(plain_detail_lines[:max_task_rows]))
+        return {
+            "title": title,
+            "text": "\n".join(plain_lines),
+            "image": first_image or None,
+            "telegram_rich_html": "\n".join(html_blocks),
+        }
+
+    # 未启用自动整理或全部整理失败的离线完成卡片
+    valid_tasks = [t for t in (completed_tasks or []) if isinstance(t, dict)]
+    sorted_tasks = sorted(
+        valid_tasks,
+        key=lambda t: _natural_sort_key(str(t.get("name") or t.get("info_hash") or "")),
+    )
+    count = len(sorted_tasks) or len(norm_failed)
+    total_size = sum(int(t.get("size") or 0) for t in sorted_tasks)
+    if total_size <= 0 and norm_failed:
+        total_size = sum(int(f.get("size") or 0) for f in norm_failed)
     size_text = _format_size_human(total_size)
-    storages = list(dict.fromkeys(str(t.get("storage") or "").strip() for t in (completed_tasks or []) if t.get("storage")))
-    wp_dirs = list(dict.fromkeys(str(t.get("wp_path") or "").strip() for t in (completed_tasks or []) if t.get("wp_path")))
+    storages = list(dict.fromkeys(str(t.get("storage") or "").strip() for t in sorted_tasks if t.get("storage")))
+    wp_dirs = list(dict.fromkeys(str(t.get("wp_path") or "").strip() for t in sorted_tasks if t.get("wp_path")))
     title = f"Muvyo 离线下载完成（{count} 项）" if count > 1 else "Muvyo 离线下载完成"
-    lines = [f"数量：{count} 项"]
+
+    fail_summary, all_same_fail = _summarize_failure_reasons(norm_failed)
+    fail_by_name = {f["name"].lower(): f["reason"] for f in norm_failed}
+
+    short_cells = [("数量", f"<b>{count} 项</b>")]
     if size_text:
-        lines.append(f"大小：{size_text}")
+        short_cells.append(("大小", f"<b>{_esc(size_text)}</b>"))
     if storages:
-        lines.append(f"存储：{storages[0]}")
+        short_cells.append(("存储", _esc(storages[0])))
+    wide_rows = []
     if wp_dirs:
-        lines.append(f"目录：{wp_dirs[0]}")
-    if notes:
-        lines.append(f"联动：{'；'.join(notes[:3])}")
-    task_lines = [
-        f"- {str(t.get('name') or t.get('info_hash') or '-')}"
-        for t in (completed_tasks or [])[:5]
-        if isinstance(t, dict)
-    ]
-    if count > 5:
-        task_lines.append(f"- 等共 {count} 项")
-    if task_lines:
-        lines.append("任务：\n" + "\n".join(task_lines))
-    return {"title": title, "text": "\n".join(lines), "image": None}
+        if len(wp_dirs) == 1 and _visual_width(wp_dirs[0]) <= 14:
+            short_cells.append(("目录", f"<code>{_esc(wp_dirs[0])}</code>"))
+        else:
+            wide_rows.append(("目录", _format_dirs_code_html(wp_dirs)))
+    if fail_summary:
+        wide_rows.append(("状态", f"<b>{_esc(fail_summary)}</b>"))
+    elif notes:
+        wide_rows.append(("联动", _esc("；".join(notes[:2]))))
+
+    task_rows: List[Tuple[str, str]] = []
+    plain_task_lines = []
+    display_source = sorted_tasks if sorted_tasks else norm_failed
+    for idx, t in enumerate(display_source, start=1):
+        t_name = _short_task_label(str(t.get("name") or t.get("info_hash") or "-"))
+        t_size = _format_size_human(int(t.get("size") or 0))
+        t_reason = fail_by_name.get(t_name.lower()) or (str(t.get("reason") or "") if not sorted_tasks else "")
+        badge_html = f"<code>{idx:02d}</code>"
+        tail_parts: List[str] = []
+        if t_size:
+            tail_parts.append(t_size)
+        # 所有失败原因相同时已在主表「状态」汇总，单行不再重复刷屏；不同原因时逐条注明
+        if t_reason and not all_same_fail:
+            tail_parts.append(t_reason)
+        desc_html = _esc(t_name) + (f" · <i>{_esc(' · '.join(tail_parts))}</i>" if tail_parts else "")
+        task_rows.append((badge_html, desc_html))
+        plain_prefix = "❌ " if t_reason else "✅ "
+        plain_task_lines.append(
+            f"{plain_prefix}{t_name}" + (f" ({' · '.join(tail_parts)})" if tail_parts else "")
+        )
+
+    task_html, omitted = _render_task_table_html(
+        task_rows,
+        col1_header="#",
+        col2_header="任务",
+        title_label="任务明细",
+        total_count=len(task_rows),
+        max_rows=max_task_rows,
+    )
+    icon = "⚠️" if norm_failed else "📦"
+    title_html = (
+        f"<p><b>{icon} Muvyo 离线下载完成</b> · {count} 项</p>"
+        if count > 1
+        else f"<p><b>{icon} Muvyo 离线下载完成</b></p>"
+    )
+    html_blocks = [title_html, _render_meta_grid_html(short_cells, wide_rows)]
+    if task_html:
+        html_blocks.append(task_html)
+    footer_parts = []
+    if omitted > 0:
+        footer_parts.append(f"其余 {omitted} 项已省略（共 {len(task_rows)} 项）")
+    if norm_failed:
+        footer_parts.append("可在 Muvyo 面板「离线与转存」指定 TMDB ID 批量重试")
+    if footer_parts:
+        html_blocks.append(f"<footer>{_esc(' · '.join(footer_parts))}</footer>")
+
+    plain_lines = [f"数量：{count} 项"]
+    if size_text:
+        plain_lines.append(f"大小：{size_text}")
+    if storages:
+        plain_lines.append(f"存储：{storages[0]}")
+    if wp_dirs:
+        plain_lines.append(f"目录：{wp_dirs[0]}")
+    if fail_summary:
+        plain_lines.append(f"状态：{fail_summary}")
+    elif notes:
+        plain_lines.append(f"联动：{'；'.join(notes[:2])}")
+    if plain_task_lines:
+        shown_plain = plain_task_lines[:max_task_rows]
+        if len(plain_task_lines) > max_task_rows:
+            shown_plain.append(f"… 等共 {len(plain_task_lines)} 项")
+        plain_lines.append("任务：\n" + "\n".join(shown_plain))
+    return {
+        "title": title,
+        "text": "\n".join(plain_lines),
+        "image": None,
+        "telegram_rich_html": "\n".join(html_blocks),
+    }
 
 
 def format_offline_failed_notice(failed_tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """组装简洁结构化的离线下载失败通知卡片。"""
-    count = len(failed_tasks or [])
+    """组装简洁结构化的离线下载失败通知卡片（含通用纯文本与 Telegram Rich HTML）。"""
+    valid_tasks = [t for t in (failed_tasks or []) if isinstance(t, dict)]
+    sorted_tasks = sorted(
+        valid_tasks,
+        key=lambda t: _natural_sort_key(str(t.get("name") or t.get("info_hash") or "")),
+    )
+    count = len(sorted_tasks)
     title = f"Muvyo 离线下载失败（{count} 项）" if count > 1 else "Muvyo 离线下载失败"
-    storages = list(dict.fromkeys(str(t.get("storage") or "").strip() for t in (failed_tasks or []) if t.get("storage")))
-    lines = [f"失败：{count} 项"]
+    storages = list(dict.fromkeys(str(t.get("storage") or "").strip() for t in sorted_tasks if t.get("storage")))
+    wp_dirs = list(dict.fromkeys(str(t.get("wp_path") or "").strip() for t in sorted_tasks if t.get("wp_path")))
+
+    short_cells: List[Tuple[str, str]] = [("失败", f"<b>{count} 项</b>")]
     if storages:
-        lines.append(f"存储：{storages[0]}")
-    detail_lines = [
-        f"- {str(t.get('name') or t.get('info_hash') or '-')}（{t.get('status_text') or '失败'}）"
-        for t in (failed_tasks or [])[:5]
-        if isinstance(t, dict)
-    ]
-    if count > 5:
-        detail_lines.append(f"- 等共 {count} 项")
-    if detail_lines:
-        lines.append("明细：\n" + "\n".join(detail_lines))
-    return {"title": title, "text": "\n".join(lines), "image": None}
+        short_cells.append(("存储", _esc(storages[0])))
+    wide_rows: List[Tuple[str, str]] = []
+    if wp_dirs:
+        if len(wp_dirs) == 1 and _visual_width(wp_dirs[0]) <= 14:
+            short_cells.append(("目录", f"<code>{_esc(wp_dirs[0])}</code>"))
+        else:
+            wide_rows.append(("目录", _format_dirs_code_html(wp_dirs)))
+
+    rows_html: List[Tuple[str, str]] = []
+    plain_detail_lines: List[str] = []
+    for t in sorted_tasks:
+        name = _short_task_label(str(t.get("name") or t.get("info_hash") or "-"))
+        reason = _clean_failure_reason(str(t.get("status_text") or "下载失败"), name)
+        rows_html.append(("❌", f"{_esc(name)} · <i>{_esc(reason)}</i>"))
+        plain_detail_lines.append(f"❌ {name}（{reason}）")
+
+    task_html, omitted = _render_task_table_html(
+        rows_html,
+        col1_header="状态",
+        col2_header="任务",
+        title_label="失败明细",
+        total_count=count,
+        max_rows=12,
+    )
+    title_html = (
+        f"<p><b>⚠️ Muvyo 离线下载失败</b> · {count} 项</p>"
+        if count > 1
+        else "<p><b>⚠️ Muvyo 离线下载失败</b></p>"
+    )
+    html_blocks = [title_html, _render_meta_grid_html(short_cells, wide_rows)]
+    if task_html:
+        html_blocks.append(task_html)
+    if omitted > 0:
+        html_blocks.append(f"<footer>其余 {omitted} 项已省略（共 {count} 项）</footer>")
+
+    plain_lines = [f"失败：{count} 项"]
+    if storages:
+        plain_lines.append(f"存储：{storages[0]}")
+    if wp_dirs:
+        plain_lines.append(f"目录：{wp_dirs[0]}")
+    if plain_detail_lines:
+        shown_plain = plain_detail_lines[:12]
+        if len(plain_detail_lines) > 12:
+            shown_plain.append(f"… 等共 {count} 项")
+        plain_lines.append("明细：\n" + "\n".join(shown_plain))
+    return {
+        "title": title,
+        "text": "\n".join(plain_lines),
+        "image": None,
+        "telegram_rich_html": "\n".join(html_blocks),
+    }
