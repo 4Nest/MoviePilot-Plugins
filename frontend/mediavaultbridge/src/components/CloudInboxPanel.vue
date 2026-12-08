@@ -101,6 +101,11 @@ const shareForm = reactive({
 
 const isBtRoute = computed(() => offlineRoute.value === 'bt')
 const isPan123 = computed(() => offlineDriveType.value === '123pan' && !isBtRoute.value)
+const neoTransferTargetPath = computed(() => String(props.config?.offline_download?.neo_transfer_target_path || '').trim())
+const neoTransferAutoEnabled = computed(
+  () => Boolean(props.config?.offline_download?.trigger_neo_transfer) && Boolean(neoTransferTargetPath.value),
+)
+const transferringHash = ref('')
 
 const storageOptions = computed(() => {
   if (routeDrives.value.length) {
@@ -376,6 +381,38 @@ function openDeleteTask(task: OfflineTaskItem) {
   deleteDialog.task = task
   deleteDialog.delSource = String(task.info_hash || '').startsWith('bt:')
   deleteDialog.open = true
+}
+
+async function triggerNeoTransfer(task: OfflineTaskItem) {
+  if (!props.api?.post) return
+  if (!neoTransferTargetPath.value) {
+    emit('notify', '请先在插件配置「离线与转存」中填写 NEO 整理输出中转目录', 'warning')
+    return
+  }
+  const key = task.info_hash || task.name || ''
+  transferringHash.value = key
+  try {
+    const res: any = await props.api.post(`plugin/${props.pluginId}/offline/transfer`, {
+      info_hash: task.info_hash,
+      name: task.name || '',
+      file_id: task.file_id || '',
+      pick_code: task.pick_code || '',
+      del_path: task.del_path || '',
+      wp_path: offlineForm.wp_path.trim(),
+      storage: offlineStorage.value,
+      target_path: neoTransferTargetPath.value,
+    })
+    if (res?.success) {
+      emit('notify', res.message || `已触发 NEO 云端整理至 ${neoTransferTargetPath.value}`, 'success')
+      emit('updated')
+    } else {
+      emit('notify', res?.message || 'NEO 云端整理失败', 'warning')
+    }
+  } catch (err: any) {
+    emit('notify', err?.message || '触发 NEO 云端整理异常', 'error')
+  } finally {
+    transferringHash.value = ''
+  }
 }
 
 async function confirmDeleteTask() {
@@ -713,6 +750,15 @@ onBeforeUnmount(() => {
           "
         />
 
+        <div v-if="neoTransferAutoEnabled" class="inbox-detect-bar mt-2">
+          <span class="text-caption text-medium-emphasis d-flex align-center ga-1">
+            <VIcon icon="mdi-folder-move-outline" size="14" color="primary" />
+            自动联动：离线完成 → NEO 115 识别整理至
+            <strong class="text-primary mv-mono">{{ neoTransferTargetPath }}</strong>
+            → Muvyo 目录监控入库出 STRM
+          </span>
+        </div>
+
         <!-- 实时识别提示条（无框） -->
         <div v-if="detectedLinks.total > 0 || detectedLinks.shareUrl" class="inbox-detect-bar mt-2">
           <span v-if="detectedLinks.total > 0" class="text-caption text-medium-emphasis mv-tabular">
@@ -919,6 +965,20 @@ onBeforeUnmount(() => {
                   </td>
                   <td class="text-right text-no-wrap">
                     <VBtn
+                      v-if="isTaskFinished(task)"
+                      icon="mdi-folder-move-outline"
+                      size="x-small"
+                      variant="text"
+                      color="primary"
+                      :loading="transferringHash === (task.info_hash || task.name || '')"
+                      :title="
+                        neoTransferTargetPath
+                          ? `使用 NEO 识别整理至 ${neoTransferTargetPath}`
+                          : '使用 NEO 云端识别整理（需先配置中转目录）'
+                      "
+                      @click="triggerNeoTransfer(task)"
+                    />
+                    <VBtn
                       v-if="task.url"
                       icon="mdi-content-copy"
                       size="x-small"
@@ -962,6 +1022,15 @@ onBeforeUnmount(() => {
                     {{ task.size ? formatBytes(task.size) : '-' }} · {{ taskPercent(task) }}% · {{ formatTimeShort(task.add_time) }}
                   </span>
                   <div class="d-flex align-center ga-1">
+                    <VBtn
+                      v-if="isTaskFinished(task)"
+                      icon="mdi-folder-move-outline"
+                      size="x-small"
+                      variant="text"
+                      color="primary"
+                      :loading="transferringHash === (task.info_hash || task.name || '')"
+                      @click="triggerNeoTransfer(task)"
+                    />
                     <VBtn
                       v-if="task.url"
                       icon="mdi-content-copy"

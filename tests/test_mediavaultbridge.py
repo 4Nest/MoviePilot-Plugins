@@ -1,6 +1,7 @@
 """MediaVaultBridge 联动插件核心引擎与 API 回归测试。"""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -8,7 +9,9 @@ from app.core.event import Event
 from app.plugins.mediavaultbridge import MediaVaultBridge
 from app.plugins.mediavaultbridge.engine import (
     PathMappingRule,
+    build_offline_task_candidate_paths,
     classify_failed_event,
+    diff_external_offline_tasks,
     diff_tracked_offline_tasks,
     evaluate_retry_candidates,
     extract_115_share_urls,
@@ -19,6 +22,7 @@ from app.plugins.mediavaultbridge.engine import (
     map_mp_path_to_mv,
     resolve_cloud_dir_to_strm,
     summarize_offline_tasks,
+    validate_neo_cloud_transfer_paths,
 )
 from app.schemas.types import EventType
 
@@ -640,3 +644,238 @@ def test_concurrency_guards_prevent_duplicate_organize_and_strm() -> None:
     assert strm_res.success is False
     assert "自动拦截" in strm_res.message
     fake_client.strm_generate.assert_not_called()
+
+
+def test_neo_cloud_transfer_path_guards_and_external_baseline() -> None:
+    """校验 NEO 云端整理路径防嵌套护栏、候选路径推导与外部离线任务基线去重。"""
+    assert validate_neo_cloud_transfer_paths("/云下载/Movie.2026", "/115中转")[0] is True
+    assert validate_neo_cloud_transfer_paths("/", "/115中转")[0] is False
+    assert validate_neo_cloud_transfer_paths("/115中转", "/115中转")[0] is False
+    assert validate_neo_cloud_transfer_paths("/云下载", "/云下载/中转")[0] is False
+    assert validate_neo_cloud_transfer_paths("/115中转/子目录", "/115中转")[0] is False
+
+    parent, cands = build_offline_task_candidate_paths(
+        {"name": "Demo.2026", "del_path": "/云下载/Demo.2026", "wp_path": "/云下载"},
+        default_wp_path="/默认离线",
+    )
+    assert parent == "/云下载"
+    assert cands == ["/云下载/Demo.2026"]
+
+    # 外部任务首次仅建基线，不触发历史已完成任务
+    history_tasks = [
+        {"info_hash": "old1", "name": "OldMovie", "status": 2, "display_status": "finished"},
+        {"info_hash": "run1", "name": "RunningShow", "status": 1, "display_status": "downloading"},
+    ]
+    d1 = diff_external_offline_tasks(
+        tasks=history_tasks,
+        seen_hashes={},
+        initialized=False,
+        tracked_hashes=set(),
+        default_wp_path="/云下载",
+        now_ts=100.0,
+    )
+    assert d1["completed"] == []
+    assert d1["baseline_seeded"] == 1
+    assert "old1" in d1["next_seen"]
+    assert "run1" not in d1["next_seen"]
+
+    # 第二轮：run1 完成且出现秒离新任务 fast2，均被精准捕获且 old1 不再重复
+    next_tasks = [
+        {"info_hash": "old1", "name": "OldMovie", "status": 2, "display_status": "finished"},
+        {"info_hash": "run1", "name": "RunningShow", "status": 2, "display_status": "finished", "file_id": "9901"},
+        {"info_hash": "fast2", "name": "FastMovie.mkv", "status": 2, "display_status": "finished"},
+    ]
+    d2 = diff_external_offline_tasks(
+        tasks=next_tasks,
+        seen_hashes=d1["next_seen"],
+        initialized=True,
+        tracked_hashes=set(),
+        default_wp_path="/云下载",
+        now_ts=200.0,
+    )
+    assert [it["info_hash"] for it in d2["completed"]] == ["run1", "fast2"]
+    assert d2["completed"][0]["file_id"] == "9901"
+    assert d2["completed"][0]["wp_path"] == "/云下载"
+
+
+def test_offline_completion_triggers_neo_u115_transfer_with_retry_and_cleanup() -> None:
+    """离线完成后按 file_id/路径定位、支持延迟重试、调用 NEO 115 秒移并清理空目录且跳过源目录 STRM。"""
+    plugin = MediaVaultBridge()
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "mv_url": "http://127.0.0.1:7811",
+            "mv_api_key": "test-key",
+            "notify": True,
+            "path_mappings": [
+                {
+                    "mp_prefix": "/media/link",
+                    "mv_cloud_prefix": "/云下载",
+                    "mv_strm_prefix": "/media/strm/dl",
+                    "storage": "115-default",
+                    "enabled": True,
+                }
+            ],
+            "offline_download": {
+                "enabled": True,
+                "default_target_path": "/云下载",
+                "watch_completion": True,
+                "watch_external_tasks": True,
+                "trigger_strm_after": True,  # 验证被 NEO 整理接管后不会对源目录误出 STRM
+                "trigger_neo_transfer": True,
+                "neo_transfer_storage": "u115",
+                "neo_transfer_target_path": "/115中转",
+                "neo_transfer_type": "move",
+                "neo_transfer_scrape": False,
+                "neo_transfer_type_folder": True,
+                "neo_transfer_category_folder": True,
+                "neo_transfer_cleanup_empty_dir": True,
+            },
+        }
+    )
+
+    fake_client = MagicMock()
+    fake_client.is_configured.return_value = True
+    fake_client.offline_add.return_value = {"ok": True}
+    fake_client.offline_routes.return_value = {
+        "drives": [{"slug": "115-default", "cloud_download_default_path": "/云下载"}]
+    }
+    plugin._build_client = MagicMock(return_value=fake_client)
+    plugin._send_notice = MagicMock()
+
+    fake_storage = MagicMock()
+    fake_transfer = MagicMock()
+    plugin._get_storage_chain = MagicMock(return_value=fake_storage)
+    plugin._get_transfer_chain = MagicMock(return_value=fake_transfer)
+
+    ih = "4bd7d61b42b631fb3499e84cfb985305e5f3ede7"
+    plugin._submit_offline_urls(
+        raw_text=f"magnet:?xt=urn:btih:{ih}&dn=Frieren",
+        wp_path="/云下载",
+        source="web",
+    )
+
+    # 第一轮：远端已完成，但 115 OpenAPI 目录尚有短暂同步延迟 -> 应延后重试而非丢失任务
+    fake_client.offline_tasks.return_value = {
+        "tasks": [
+            {
+                "info_hash": "legacy_old_hash",
+                "name": "LegacyMovie",
+                "status": 2,
+                "display_status": "finished",
+            },
+            {
+                "info_hash": ih,
+                "name": "Frieren.S01",
+                "file_id": "321001",
+                "status": 2,
+                "display_status": "finished",
+                "status_text": "下载成功",
+            },
+        ]
+    }
+    fake_storage.get_file_item.return_value = None
+    fake_storage.list_files.return_value = []
+
+    res1 = plugin.run_offline_watch_cycle(source="schedule")
+    assert res1["deferred_locate"] == 1
+    assert res1["neo_transferred"] == 0
+    assert ih in plugin._get_offline_tracker()
+    assert plugin._get_offline_tracker()[ih]["transfer_retry"] == 1
+    fake_transfer.manual_transfer.assert_not_called()
+
+    # 第二轮：精确路径名字略有差异，但父目录 list_files 按 file_id 精确命中 -> 整理成功并清理空目录
+    parent_item = SimpleNamespace(storage="u115", path="/云下载", name="云下载", type="dir", fileid="100")
+    task_dir_item = SimpleNamespace(
+        storage="u115",
+        path="/云下载/Frieren_Renamed_By_115",
+        name="Frieren_Renamed_By_115",
+        type="dir",
+        fileid="321001",
+        pickcode="pc321",
+    )
+
+    def _fake_get_item(storage: str, path: Path):
+        if path.as_posix() == "/云下载":
+            return parent_item
+        return None
+
+    def _fake_list_files(item):
+        if item is parent_item:
+            return [task_dir_item]
+        if item is task_dir_item:
+            return []  # move 后目录已空
+        return []
+
+    fake_storage.get_file_item.side_effect = _fake_get_item
+    fake_storage.list_files.side_effect = _fake_list_files
+    fake_storage.delete_file.return_value = True
+    fake_transfer.manual_transfer.return_value = (True, "")
+
+    res2 = plugin.run_offline_watch_cycle(source="schedule")
+    assert res2["completed"] == 1
+    assert res2["neo_transferred"] == 1
+    assert plugin._get_offline_tracker() == {}
+    fake_transfer.manual_transfer.assert_called_once_with(
+        fileitem=task_dir_item,
+        target_storage="u115",
+        target_path=Path("/115中转"),
+        transfer_type="move",
+        scrape=False,
+        library_type_folder=True,
+        library_category_folder=True,
+        background=False,
+    )
+    fake_storage.delete_file.assert_called_once_with(task_dir_item)
+    # 已被 NEO 移走的任务，不得对离线源目录误触发 STRM 生成
+    fake_client.strm_generate.assert_not_called()
+
+    # 第三轮：验证外部新建完成任务（如直接在 Muvyo UI 提交）自动被捕获整理，而 legacy_old_hash 永不误触发
+    ext_file_item = SimpleNamespace(
+        storage="u115",
+        path="/云下载/ExternalMovie.2026.mkv",
+        name="ExternalMovie.2026.mkv",
+        type="file",
+        fileid="88002",
+        pickcode="pc88002",
+    )
+    fake_transfer.manual_transfer.reset_mock()
+    fake_storage.delete_file.reset_mock()
+    fake_storage.get_file_item.side_effect = (
+        lambda storage, path: ext_file_item if path.as_posix() == "/云下载/ExternalMovie.2026.mkv" else None
+    )
+    fake_client.offline_tasks.return_value = {
+        "tasks": [
+            {"info_hash": "legacy_old_hash", "name": "LegacyMovie", "status": 2, "display_status": "finished"},
+            {"info_hash": "ext_new_hash", "name": "ExternalMovie.2026.mkv", "status": 2, "display_status": "finished"},
+        ]
+    }
+    res3 = plugin.run_offline_watch_cycle(source="schedule")
+    assert res3["completed"] == 1
+    assert res3["neo_transferred"] == 1
+    fake_transfer.manual_transfer.assert_called_once_with(
+        fileitem=ext_file_item,
+        target_storage="u115",
+        target_path=Path("/115中转"),
+        transfer_type="move",
+        scrape=False,
+        library_type_folder=True,
+        library_category_folder=True,
+        background=False,
+    )
+    # 单文件整理不会误删父目录
+    fake_storage.delete_file.assert_not_called()
+
+    # 验证手动补触发 API（POST /offline/transfer）
+    fake_transfer.manual_transfer.reset_mock()
+    api_res = plugin.api_offline_transfer(
+        payload={
+            "info_hash": "ext_new_hash",
+            "name": "ExternalMovie.2026.mkv",
+            "wp_path": "/云下载",
+            "storage": "115-default",
+        }
+    )
+    assert api_res.success is True
+    assert "/115中转" in api_res.message
+    fake_transfer.manual_transfer.assert_called_once()

@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.triggers.cron import CronTrigger
@@ -22,7 +22,9 @@ from app.plugins.mediavaultbridge.client import MediaVaultClient, MediaVaultErro
 from app.plugins.mediavaultbridge.engine import (
     DEFAULT_SKIP_RETRY_KEYWORDS,
     PathMappingRule,
+    build_offline_task_candidate_paths,
     classify_failed_event,
+    diff_external_offline_tasks,
     diff_tracked_offline_tasks,
     evaluate_retry_candidates,
     extract_115_share_urls,
@@ -32,15 +34,18 @@ from app.plugins.mediavaultbridge.engine import (
     extract_offline_urls,
     find_cloud_move_source_rule,
     is_monitor_busy,
+    normalize_posix_path,
     resolve_cloud_dir_to_strm,
     resolve_transfer_file_paths,
     summarize_offline_tasks,
+    validate_neo_cloud_transfer_paths,
 )
 from app.schemas.types import EventType, NotificationType
 
 MAX_LOG_ENTRIES = 200
 MAX_TRACKER_ENTRIES = 500
 MAX_OFFLINE_TRACKER_ENTRIES = 200
+MAX_NEO_TRANSFER_LOCATE_RETRIES = 3
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -90,9 +95,18 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "default_target_path": "",
         "delete_after_upload": False,
         "watch_completion": True,
+        "watch_external_tasks": False,
         "notify_on_complete": True,
         "trigger_strm_after": False,
         "trigger_scrape_after": False,
+        "trigger_neo_transfer": False,
+        "neo_transfer_storage": "u115",
+        "neo_transfer_target_path": "",
+        "neo_transfer_type": "move",
+        "neo_transfer_scrape": False,
+        "neo_transfer_type_folder": True,
+        "neo_transfer_category_folder": True,
+        "neo_transfer_cleanup_empty_dir": True,
     },
 }
 
@@ -107,11 +121,11 @@ class MediaVaultBridge(_PluginBase):
 
     plugin_name = "MediaVault 联动管家"
     plugin_desc = (
-        "联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存、整理历史 STRM/云盘路径透传、"
-        "115 上传队列与风控护盾、STRM 体检清理闭环。"
+        "联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存、离线完成后 NEO 115 云端识别整理、"
+        "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾、STRM 体检清理闭环。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.4.0"
+    plugin_version = "1.5.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -227,12 +241,24 @@ class MediaVaultBridge(_PluginBase):
         od["enabled"] = bool(od.get("enabled", True))
         od["listen_user_message"] = bool(od.get("listen_user_message", True))
         od["default_storage"] = str(od.get("default_storage") or "").strip()
-        od["default_target_path"] = str(od.get("default_target_path") or "").strip()
+        od["default_target_path"] = normalize_posix_path(str(od.get("default_target_path") or ""))
         od["delete_after_upload"] = bool(od.get("delete_after_upload", False))
         od["watch_completion"] = bool(od.get("watch_completion", True))
+        od["watch_external_tasks"] = bool(od.get("watch_external_tasks", False))
         od["notify_on_complete"] = bool(od.get("notify_on_complete", True))
         od["trigger_strm_after"] = bool(od.get("trigger_strm_after", False))
         od["trigger_scrape_after"] = bool(od.get("trigger_scrape_after", False))
+        od["trigger_neo_transfer"] = bool(od.get("trigger_neo_transfer", False))
+        od["neo_transfer_storage"] = str(od.get("neo_transfer_storage") or "u115").strip() or "u115"
+        od["neo_transfer_target_path"] = normalize_posix_path(
+            str(od.get("neo_transfer_target_path") or "")
+        )
+        raw_ttype = str(od.get("neo_transfer_type") or "move").strip().lower()
+        od["neo_transfer_type"] = raw_ttype if raw_ttype in ("move", "copy") else "move"
+        od["neo_transfer_scrape"] = bool(od.get("neo_transfer_scrape", False))
+        od["neo_transfer_type_folder"] = bool(od.get("neo_transfer_type_folder", True))
+        od["neo_transfer_category_folder"] = bool(od.get("neo_transfer_category_folder", True))
+        od["neo_transfer_cleanup_empty_dir"] = bool(od.get("neo_transfer_cleanup_empty_dir", True))
         return merged
 
     def _build_client(
@@ -406,6 +432,264 @@ class MediaVaultBridge(_PluginBase):
             tracker = dict(ordered[:MAX_OFFLINE_TRACKER_ENTRIES])
         self.save_data("offline_tracker", tracker)
 
+    def _get_offline_external_seen(self) -> Dict[str, Any]:
+        """读取外部提交离线任务的去重基线状态（防止回溯误整理历史任务）。"""
+        data = self.get_data("offline_external_seen")
+        if isinstance(data, dict):
+            return {
+                "initialized": bool(data.get("initialized", False)),
+                "hashes": data.get("hashes") if isinstance(data.get("hashes"), dict) else {},
+            }
+        return {"initialized": False, "hashes": {}}
+
+    def _save_offline_external_seen(self, initialized: bool, hashes: Dict[str, float]) -> None:
+        """持久化外部离线任务基线状态。"""
+        self.save_data(
+            "offline_external_seen",
+            {
+                "initialized": bool(initialized),
+                "hashes": hashes,
+            },
+        )
+
+    @staticmethod
+    def _get_storage_chain() -> Any:
+        """延迟获取 MoviePilot StorageChain 实例，避免插件导入期产生重依赖。"""
+        from app.chain.storage import StorageChain
+
+        return StorageChain()
+
+    @staticmethod
+    def _get_transfer_chain() -> Any:
+        """延迟获取 MoviePilot TransferChain 实例，避免插件导入期产生重依赖。"""
+        from app.chain.transfer import TransferChain
+
+        return TransferChain()
+
+    def _resolve_mv_offline_default_path(
+        self,
+        client: MediaVaultClient,
+        storage: str = "",
+    ) -> str:
+        """解析指定云盘的离线保存目录（优先插件配置，其次查询 MediaVault 默认离线路径）。"""
+        od = self._config.get("offline_download") or {}
+        configured = normalize_posix_path(str(od.get("default_target_path") or ""))
+        if configured:
+            return configured
+        target_storage = self._resolve_offline_storage(storage)
+        try:
+            routes_data = client.offline_routes()
+            drives = routes_data.get("drives") if isinstance(routes_data, dict) else []
+            if isinstance(drives, list):
+                matched = next(
+                    (
+                        d
+                        for d in drives
+                        if isinstance(d, dict) and str(d.get("slug") or "").strip() == target_storage
+                    ),
+                    None,
+                )
+                if matched is None and drives:
+                    matched = next(
+                        (d for d in drives if isinstance(d, dict) and d.get("is_default")),
+                        drives[0],
+                    )
+                if isinstance(matched, dict):
+                    return normalize_posix_path(str(matched.get("cloud_download_default_path") or ""))
+        except Exception as err:
+            logger.debug(f"[MediaVaultBridge] 查询 MediaVault 默认离线路径失败: {err}")
+        return ""
+
+    def _locate_neo_offline_fileitem(
+        self,
+        task: Dict[str, Any],
+        default_wp_path: str,
+        neo_storage: str,
+    ) -> Tuple[Optional[Any], str]:
+        """
+        在 NEO 115 存储中精准定位已完成离线任务对应的文件或任务子目录。
+
+        优先按候选路径直查；未命中时退回父目录列表按 file_id / pick_code / 任务名精确匹配，
+        严禁对整个离线根目录做盲扫整理。
+        """
+        storage_chain = self._get_storage_chain()
+        parent_dir, candidate_paths = build_offline_task_candidate_paths(
+            task=task,
+            default_wp_path=default_wp_path,
+        )
+
+        for cand in candidate_paths:
+            try:
+                item = storage_chain.get_file_item(storage=neo_storage, path=Path(cand))
+            except Exception as err:
+                logger.debug(f"[MediaVaultBridge] 查询 115 路径失败 ({cand}): {err}")
+                item = None
+            if item:
+                return item, parent_dir
+
+        if not parent_dir:
+            return None, ""
+
+        try:
+            parent_item = storage_chain.get_file_item(storage=neo_storage, path=Path(parent_dir))
+            if not parent_item:
+                return None, parent_dir
+            children = storage_chain.list_files(parent_item) or []
+        except Exception as err:
+            logger.debug(f"[MediaVaultBridge] 列举 115 离线父目录失败 ({parent_dir}): {err}")
+            return None, parent_dir
+
+        want_fid = str(task.get("file_id") or "").strip()
+        want_pc = str(task.get("pick_code") or "").strip()
+        want_name = str(task.get("name") or "").strip()
+
+        if want_fid:
+            for child in children:
+                if str(getattr(child, "fileid", "") or "").strip() == want_fid:
+                    return child, parent_dir
+
+        if want_pc:
+            for child in children:
+                if str(getattr(child, "pickcode", "") or "").strip() == want_pc:
+                    return child, parent_dir
+
+        if want_name:
+            want_lower = want_name.lower()
+            for child in children:
+                if str(getattr(child, "name", "") or "").strip().lower() == want_lower:
+                    return child, parent_dir
+
+        return None, parent_dir
+
+    def _trigger_neo_cloud_transfer_for_task(
+        self,
+        task: Dict[str, Any],
+        client: MediaVaultClient,
+        target_path_override: str = "",
+        source_label: str = "离线完成",
+    ) -> Dict[str, Any]:
+        """调用 NEO TransferChain 对单条已完成离线任务执行 115→115 云端识别重命名与中转。"""
+        od = self._config.get("offline_download") or {}
+        neo_storage = str(od.get("neo_transfer_storage") or "u115").strip() or "u115"
+        target_dir = normalize_posix_path(
+            str(target_path_override or od.get("neo_transfer_target_path") or "")
+        )
+        task_label = str(task.get("name") or task.get("info_hash") or "未命名任务")
+
+        if not target_dir:
+            msg = "未配置 NEO 整理输出中转目录，已跳过云端识别整理"
+            self._append_log("offline_download", "warning", f"{source_label}{msg}", task_label)
+            return {"status": "skipped", "message": msg, "source_path": "", "target_path": ""}
+
+        task_storage = str(task.get("storage") or self._resolve_offline_storage())
+        default_wp = normalize_posix_path(str(task.get("wp_path") or "")) or self._resolve_mv_offline_default_path(
+            client=client,
+            storage=task_storage,
+        )
+
+        src_item, parent_dir = self._locate_neo_offline_fileitem(
+            task=task,
+            default_wp_path=default_wp,
+            neo_storage=neo_storage,
+        )
+        if not src_item:
+            msg = f"暂未在 NEO[{neo_storage}] 找到离线产物（任务={task_label}，目录={default_wp or '未指定'}）"
+            return {
+                "status": "not_found",
+                "message": msg,
+                "source_path": "",
+                "target_path": target_dir,
+            }
+
+        src_path = normalize_posix_path(str(getattr(src_item, "path", "") or ""))
+        ok_paths, path_err = validate_neo_cloud_transfer_paths(src_path, target_dir)
+        if not ok_paths:
+            self._append_log("offline_download", "warning", f"{source_label}拦截非法整理路径", path_err)
+            return {
+                "status": "error",
+                "message": path_err,
+                "source_path": src_path,
+                "target_path": target_dir,
+            }
+
+        transfer_type = str(od.get("neo_transfer_type") or "move").strip().lower()
+        if transfer_type not in ("move", "copy"):
+            transfer_type = "move"
+        scrape = bool(od.get("neo_transfer_scrape", False))
+        type_folder = bool(od.get("neo_transfer_type_folder", True))
+        category_folder = bool(od.get("neo_transfer_category_folder", True))
+        cleanup_empty = bool(od.get("neo_transfer_cleanup_empty_dir", True))
+
+        try:
+            state, errmsg = self._get_transfer_chain().manual_transfer(
+                fileitem=src_item,
+                target_storage=neo_storage,
+                target_path=Path(target_dir),
+                transfer_type=transfer_type,
+                scrape=scrape,
+                library_type_folder=type_folder,
+                library_category_folder=category_folder,
+                background=False,
+            )
+        except Exception as err:
+            self._append_log(
+                "offline_download",
+                "error",
+                f"{source_label}调用 NEO 整理异常",
+                f"{src_path} -> {target_dir}: {err}",
+            )
+            return {
+                "status": "error",
+                "message": f"调用 NEO 整理异常：{err}",
+                "source_path": src_path,
+                "target_path": target_dir,
+            }
+
+        if not state:
+            err_text = str(errmsg or "NEO 识别或整理失败")
+            self._append_log(
+                "offline_download",
+                "warning",
+                f"{source_label}NEO 整理未成功",
+                f"{src_path} -> {target_dir}: {err_text}",
+            )
+            return {
+                "status": "error",
+                "message": err_text,
+                "source_path": src_path,
+                "target_path": target_dir,
+            }
+
+        cleaned_empty_dir = False
+        if (
+            transfer_type == "move"
+            and cleanup_empty
+            and getattr(src_item, "type", "") == "dir"
+            and parent_dir
+            and src_path != normalize_posix_path(parent_dir)
+        ):
+            try:
+                storage_chain = self._get_storage_chain()
+                remaining = storage_chain.list_files(src_item)
+                if isinstance(remaining, list) and len(remaining) == 0:
+                    cleaned_empty_dir = bool(storage_chain.delete_file(src_item))
+            except Exception as err:
+                logger.debug(f"[MediaVaultBridge] 清理空离线目录失败 ({src_path}): {err}")
+
+        summary = f"{source_label}已由 NEO 云端整理至 {target_dir}"
+        detail = (
+            f"源={src_path}；模式={transfer_type}；刮削={'开' if scrape else '关'}"
+            + ("；已清理空目录" if cleaned_empty_dir else "")
+        )
+        self._append_log("offline_download", "success", summary, detail)
+        return {
+            "status": "ok",
+            "message": f"已整理至 {neo_storage}:{target_dir}",
+            "source_path": src_path,
+            "target_path": target_dir,
+            "cleaned_empty_dir": cleaned_empty_dir,
+        }
+
     def _resolve_offline_storage(self, storage: str = "") -> str:
         """确定离线下载目标云盘标识（入参 > 离线默认存储 > 全局默认存储）。"""
         od = self._config.get("offline_download") or {}
@@ -552,9 +836,11 @@ class MediaVaultBridge(_PluginBase):
         }
 
     def run_offline_watch_cycle(self, source: str = "schedule") -> Dict[str, Any]:
-        """巡检由插件提交的离线下载任务状态；完成时推送通知并按开关自动触发增量 STRM / 刮削。"""
+        """巡检离线下载任务状态；完成时按配置联动 NEO 云端识别整理或增量 STRM / 刮削并推送通知。"""
+        od = self._config.get("offline_download") or {}
         tracker = self._get_offline_tracker()
-        if not tracker:
+        watch_external = bool(od.get("watch_external_tasks", False))
+        if not tracker and not watch_external:
             return {"success": True, "checked": 0, "completed": 0, "failed": 0}
 
         client = self._build_client()
@@ -565,13 +851,21 @@ class MediaVaultBridge(_PluginBase):
             return {"success": False, "message": "上一次离线任务巡检尚未结束"}
 
         try:
-            od = self._config.get("offline_download") or {}
+            default_storage = self._resolve_offline_storage()
             by_storage: Dict[str, Dict[str, Dict[str, Any]]] = {}
             for key, rec in tracker.items():
                 if not isinstance(rec, dict):
                     continue
-                st = str(rec.get("storage") or self._resolve_offline_storage())
+                st = str(rec.get("storage") or default_storage)
                 by_storage.setdefault(st, {})[key] = rec
+            if watch_external and default_storage not in by_storage:
+                by_storage[default_storage] = {}
+
+            external_state = self._get_offline_external_seen()
+            ext_initialized = bool(external_state.get("initialized", False))
+            ext_seen_hashes: Dict[str, float] = dict(external_state.get("hashes") or {})
+            ext_dirty = False
+            now_ts = time.time()
 
             completed_all: List[Dict[str, Any]] = []
             failed_all: List[Dict[str, Any]] = []
@@ -588,20 +882,106 @@ class MediaVaultBridge(_PluginBase):
                     next_tracker.update(sub_tracker)
                     continue
 
-                diff = diff_tracked_offline_tasks(sub_tracker, tasks)
+                diff = diff_tracked_offline_tasks(sub_tracker, tasks, now_ts=now_ts)
                 completed_all.extend(diff["completed"])
                 failed_all.extend(diff["failed"])
                 next_tracker.update(diff["remaining"])
 
-            self._save_offline_tracker(next_tracker)
+                for done_item in diff["completed"]:
+                    ih_done = str(done_item.get("info_hash") or "").strip().lower()
+                    if ih_done and ih_done not in ext_seen_hashes:
+                        ext_seen_hashes[ih_done] = now_ts
+                        ext_dirty = True
 
-            if completed_all:
-                post_notes: List[str] = []
+                if watch_external and storage == default_storage:
+                    default_wp = self._resolve_mv_offline_default_path(client=client, storage=storage)
+                    ext_diff = diff_external_offline_tasks(
+                        tasks=tasks,
+                        seen_hashes=ext_seen_hashes,
+                        initialized=ext_initialized,
+                        tracked_hashes=set(sub_tracker.keys()),
+                        default_wp_path=default_wp,
+                        storage=storage,
+                        now_ts=now_ts,
+                    )
+                    ext_seen_hashes = ext_diff["next_seen"]
+                    if not ext_initialized:
+                        ext_initialized = True
+                        ext_dirty = True
+                        self._append_log(
+                            "offline_download",
+                            "info",
+                            f"已建立外部离线任务基线（忽略历史 {ext_diff['baseline_seeded']} 条）",
+                            f"storage={storage}",
+                        )
+                    elif ext_diff["completed"]:
+                        completed_all.extend(ext_diff["completed"])
+                        ext_dirty = True
+
+            neo_transfer_enabled = bool(od.get("trigger_neo_transfer", False))
+            final_completed: List[Dict[str, Any]] = []
+            neo_handled_hashes = set()
+            post_notes: List[str] = []
+            neo_transferred_count = 0
+            deferred_locate_count = 0
+
+            for item in completed_all:
+                ih = str(item.get("info_hash") or "").strip().lower()
+                if neo_transfer_enabled:
+                    t_res = self._trigger_neo_cloud_transfer_for_task(
+                        task=item,
+                        client=client,
+                        source_label="离线完成",
+                    )
+                    if t_res["status"] == "not_found":
+                        retry_cnt = int(item.get("transfer_retry") or 0) + 1
+                        if retry_cnt <= MAX_NEO_TRANSFER_LOCATE_RETRIES and ih:
+                            deferred_item = {
+                                **item,
+                                "transfer_retry": retry_cnt,
+                                "submitted_ts": float(item.get("submitted_ts") or now_ts),
+                            }
+                            next_tracker[ih] = deferred_item
+                            deferred_locate_count += 1
+                            self._append_log(
+                                "offline_download",
+                                "info",
+                                f"115 离线产物暂未可见，已延后重试（{retry_cnt}/{MAX_NEO_TRANSFER_LOCATE_RETRIES}）",
+                                t_res["message"],
+                            )
+                            continue
+                        post_notes.append(f"NEO定位超时({item.get('name') or ih})")
+                        self._append_log(
+                            "offline_download",
+                            "warning",
+                            "离线任务多次未能在 115 定位，已停止自动整理",
+                            t_res["message"],
+                        )
+                    elif t_res["status"] == "ok":
+                        neo_transferred_count += 1
+                        neo_handled_hashes.add(ih)
+                        note = f"NEO整理({t_res['target_path']})"
+                        if note not in post_notes:
+                            post_notes.append(note)
+                    elif t_res["status"] == "error":
+                        neo_handled_hashes.add(ih)
+                        post_notes.append(f"NEO整理失败({t_res['message'][:40]})")
+                final_completed.append(item)
+
+            self._save_offline_tracker(next_tracker)
+            if ext_dirty:
+                self._save_offline_external_seen(ext_initialized, ext_seen_hashes)
+
+            if final_completed:
                 if od.get("trigger_strm_after") or od.get("trigger_scrape_after"):
                     seen_dirs = set()
-                    for item in completed_all:
+                    for item in final_completed:
+                        ih = str(item.get("info_hash") or "").strip().lower()
+                        if ih and ih in neo_handled_hashes:
+                            # 已由 NEO 移入中转目录交由 MediaVault 目录监控接管，不再对离线源目录生成 STRM
+                            continue
                         wp_path = str(item.get("wp_path") or "").strip()
-                        st = str(item.get("storage") or self._resolve_offline_storage())
+                        st = str(item.get("storage") or default_storage)
                         key = (st, wp_path)
                         if not wp_path or key in seen_dirs:
                             continue
@@ -616,14 +996,14 @@ class MediaVaultBridge(_PluginBase):
                         )
                         post_notes.extend(done)
 
-                names = "\n".join(f"- {it.get('name') or it.get('info_hash')}" for it in completed_all[:5])
-                suffix = f"\n等共 {len(completed_all)} 项" if len(completed_all) > 5 else ""
+                names = "\n".join(f"- {it.get('name') or it.get('info_hash')}" for it in final_completed[:5])
+                suffix = f"\n等共 {len(final_completed)} 项" if len(final_completed) > 5 else ""
                 post_line = f"\n自动联动：{'、'.join(post_notes)}" if post_notes else ""
                 self._append_log(
                     "offline_download",
                     "success",
-                    f"{len(completed_all)} 个离线下载任务已完成",
-                    f"来源={source}；{'; '.join(str(it.get('name') or it.get('info_hash')) for it in completed_all[:3])}"
+                    f"{len(final_completed)} 个离线下载任务已完成",
+                    f"来源={source}；{'; '.join(str(it.get('name') or it.get('info_hash')) for it in final_completed[:3])}"
                     + (f"；联动={'、'.join(post_notes)}" if post_notes else ""),
                 )
                 if od.get("notify_on_complete", True):
@@ -652,7 +1032,9 @@ class MediaVaultBridge(_PluginBase):
             return {
                 "success": True,
                 "checked": len(tracker),
-                "completed": len(completed_all),
+                "completed": len(final_completed),
+                "neo_transferred": neo_transferred_count,
+                "deferred_locate": deferred_locate_count,
                 "failed": len(failed_all),
                 "remaining": len(next_tracker),
             }
@@ -1327,6 +1709,13 @@ class MediaVaultBridge(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "按策略批量清空离线任务",
+            },
+            {
+                "path": "/offline/transfer",
+                "endpoint": self.api_offline_transfer,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "手动触发已完成离线任务的 NEO 115 云端识别整理",
             },
             {
                 "path": "/cloud-guard/resume",
@@ -2067,6 +2456,44 @@ class MediaVaultBridge(_PluginBase):
         except Exception as err:
             self._append_log("offline_download", "error", "批量清理离线任务失败", str(err))
             return schemas.Response(success=False, message=str(err))
+
+    def api_offline_transfer(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """手动触发单条已完成离线任务的 NEO 115 云端识别重命名并移入中转目录。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        info_hash = str(payload.get("info_hash") or "").strip().lower()
+        name = str(payload.get("name") or "").strip()
+        del_path = str(payload.get("del_path") or "").strip()
+        if not info_hash and not name and not del_path:
+            return schemas.Response(success=False, message="缺少离线任务标识或路径信息")
+
+        task: Dict[str, Any] = {
+            "info_hash": info_hash,
+            "name": name or info_hash,
+            "file_id": str(payload.get("file_id") or "").strip(),
+            "pick_code": str(payload.get("pick_code") or "").strip(),
+            "del_path": del_path,
+            "wp_path": str(payload.get("wp_path") or "").strip(),
+            "storage": self._resolve_offline_storage(str(payload.get("storage") or "")),
+        }
+        target_override = str(payload.get("target_path") or "").strip()
+        res = self._trigger_neo_cloud_transfer_for_task(
+            task=task,
+            client=client,
+            target_path_override=target_override,
+            source_label="手动触发",
+        )
+        ok = res.get("status") == "ok"
+        return schemas.Response(
+            success=ok,
+            message=str(res.get("message") or ("整理完成" if ok else "整理失败")),
+            data=res,
+        )
 
     # ── CloudGuard 恢复与 Webhook 删片确认 ────────────────────────────────────
 

@@ -578,6 +578,9 @@ def diff_tracked_offline_tasks(
                 "size": int(matched.get("size") or 0),
                 "status": status,
                 "status_text": str(matched.get("status_text") or ""),
+                "file_id": str(matched.get("file_id") or rec.get("file_id") or "").strip(),
+                "pick_code": str(matched.get("pick_code") or rec.get("pick_code") or "").strip(),
+                "del_path": str(matched.get("del_path") or rec.get("del_path") or "").strip(),
             }
             if status == 2 or display in ("finished", "completed", "done", "success"):
                 completed.append(merged_item)
@@ -596,4 +599,145 @@ def diff_tracked_offline_tasks(
         "completed": completed,
         "failed": failed,
         "remaining": remaining,
+    }
+
+
+def validate_neo_cloud_transfer_paths(source_path: str, target_dir: str) -> Tuple[bool, str]:
+    """校验 NEO 115 云端整理的源路径与目标中转目录合法性，防止误删根目录或死循环嵌套。"""
+    src = normalize_posix_path(source_path)
+    dst = normalize_posix_path(target_dir)
+    if not src or not src.startswith("/") or src == "/":
+        return False, "源云盘路径无效（必须为非根目录的绝对路径）"
+    if not dst or not dst.startswith("/") or dst == "/":
+        return False, "NEO 整理输出中转目录无效（请填写非根目录的 115 绝对路径）"
+    if src == dst:
+        return False, f"源路径与目标中转目录不能相同（{src}）"
+    if dst.startswith(f"{src}/"):
+        return False, f"目标中转目录 {dst} 不能位于源路径 {src} 内部"
+    if src.startswith(f"{dst}/"):
+        return False, f"源路径 {src} 不能位于目标中转目录 {dst} 内部"
+    return True, ""
+
+
+def build_offline_task_candidate_paths(
+    task: Dict[str, Any],
+    default_wp_path: str = "",
+) -> Tuple[str, List[str]]:
+    """
+    从离线任务元数据推导其在 115 云盘的父目录与精确候选路径列表（按优先级去重保序）。
+
+    返回 ``(parent_dir, candidate_exact_paths)``。
+    """
+    if not isinstance(task, dict):
+        return normalize_posix_path(default_wp_path), []
+
+    candidates: List[str] = []
+    seen = set()
+
+    def _add(raw_path: str) -> None:
+        norm = normalize_posix_path(raw_path)
+        if not norm or not norm.startswith("/") or norm == "/":
+            return
+        if norm not in seen:
+            seen.add(norm)
+            candidates.append(norm)
+
+    del_path = normalize_posix_path(str(task.get("del_path") or ""))
+    parent_from_del = ""
+    if del_path and del_path.startswith("/") and del_path != "/":
+        _add(del_path)
+        parent_from_del = normalize_posix_path(str(PurePosixPath(del_path).parent))
+
+    wp_dir = normalize_posix_path(str(task.get("wp_path") or default_wp_path or ""))
+    if not wp_dir and parent_from_del:
+        wp_dir = parent_from_del
+
+    task_name = str(task.get("name") or "").strip().strip("/")
+    if wp_dir and task_name and ".." not in PurePosixPath(task_name).parts:
+        prefix = "" if wp_dir == "/" else wp_dir
+        _add(f"{prefix}/{task_name}")
+
+    return wp_dir, candidates
+
+
+def diff_external_offline_tasks(
+    tasks: List[Dict[str, Any]],
+    seen_hashes: Dict[str, float],
+    initialized: bool,
+    tracked_hashes: Optional[set] = None,
+    default_wp_path: str = "",
+    storage: str = "115-default",
+    max_seen: int = 1000,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    识别非插件提交（如直接通过 MediaVault UI 提交）的新完成离线任务。
+
+    首次执行（``initialized=False``）仅建立基线，将历史已完成/失败任务写入 ``next_seen`` 而不触发联动，
+    彻底防止回溯误整理历史旧文件。
+    """
+    current_ts = now_ts if now_ts is not None else time.time()
+    tracked = {str(h).strip().lower() for h in (tracked_hashes or set()) if str(h).strip()}
+    next_seen: Dict[str, float] = {
+        str(k).strip().lower(): float(v or 0.0)
+        for k, v in (seen_hashes or {}).items()
+        if str(k).strip()
+    }
+    completed: List[Dict[str, Any]] = []
+    baseline_seeded = 0
+
+    for item in tasks or []:
+        if not isinstance(item, dict):
+            continue
+        ih = str(item.get("info_hash") or "").strip().lower()
+        if not ih or ih in tracked:
+            continue
+        status = item.get("status")
+        display = str(item.get("display_status") or "").strip().lower()
+        is_finished = status == 2 or display in ("finished", "completed", "done", "success")
+        is_failed = status == -1 or display in ("failed", "error")
+        if not is_finished and not is_failed:
+            continue
+        if ih in next_seen:
+            continue
+
+        if not initialized:
+            next_seen[ih] = current_ts
+            baseline_seeded += 1
+            continue
+
+        if is_failed:
+            next_seen[ih] = current_ts
+            continue
+
+        del_path = normalize_posix_path(str(item.get("del_path") or ""))
+        inferred_wp = normalize_posix_path(default_wp_path)
+        if not inferred_wp and del_path and del_path.startswith("/") and del_path != "/":
+            inferred_wp = normalize_posix_path(str(PurePosixPath(del_path).parent))
+
+        completed.append(
+            {
+                "info_hash": ih,
+                "name": str(item.get("name") or ih),
+                "size": int(item.get("size") or 0),
+                "status": status,
+                "status_text": str(item.get("status_text") or "已完成"),
+                "file_id": str(item.get("file_id") or "").strip(),
+                "pick_code": str(item.get("pick_code") or "").strip(),
+                "del_path": del_path,
+                "wp_path": inferred_wp,
+                "storage": storage,
+                "source": "external_mv",
+            }
+        )
+        next_seen[ih] = current_ts
+
+    if len(next_seen) > max_seen:
+        ordered = sorted(next_seen.items(), key=lambda kv: kv[1], reverse=True)
+        next_seen = dict(ordered[:max_seen])
+
+    return {
+        "completed": completed,
+        "next_seen": next_seen,
+        "baseline_seeded": baseline_seeded,
     }

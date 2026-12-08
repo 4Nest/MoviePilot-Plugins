@@ -41,9 +41,18 @@ interface PluginConfigForm {
     default_target_path: string
     delete_after_upload: boolean
     watch_completion: boolean
+    watch_external_tasks: boolean
     notify_on_complete: boolean
     trigger_strm_after: boolean
     trigger_scrape_after: boolean
+    trigger_neo_transfer: boolean
+    neo_transfer_storage: string
+    neo_transfer_target_path: string
+    neo_transfer_type: 'move' | 'copy'
+    neo_transfer_scrape: boolean
+    neo_transfer_type_folder: boolean
+    neo_transfer_category_folder: boolean
+    neo_transfer_cleanup_empty_dir: boolean
   }
 }
 
@@ -109,9 +118,18 @@ function defaultConfig(): PluginConfigForm {
       default_target_path: '',
       delete_after_upload: false,
       watch_completion: true,
+      watch_external_tasks: false,
       notify_on_complete: true,
       trigger_strm_after: false,
       trigger_scrape_after: false,
+      trigger_neo_transfer: false,
+      neo_transfer_storage: 'u115',
+      neo_transfer_target_path: '',
+      neo_transfer_type: 'move',
+      neo_transfer_scrape: false,
+      neo_transfer_type_folder: true,
+      neo_transfer_category_folder: true,
+      neo_transfer_cleanup_empty_dir: true,
     },
   }
 }
@@ -566,6 +584,14 @@ function submit() {
               :disabled="!form.offline_download.enabled"
             />
             <VSwitch
+              v-model="form.offline_download.watch_external_tasks"
+              label="同时监听 Muvyo 外部提交的离线任务"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+            />
+            <VSwitch
               v-model="form.offline_download.notify_on_complete"
               label="离线完成 / 失败推送通知"
               color="primary"
@@ -579,7 +605,11 @@ function submit() {
               color="primary"
               hide-details
               density="compact"
-              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+              :disabled="
+                !form.offline_download.enabled ||
+                !form.offline_download.watch_completion ||
+                form.offline_download.trigger_neo_transfer
+              "
             />
             <VSwitch
               v-model="form.offline_download.trigger_scrape_after"
@@ -587,7 +617,11 @@ function submit() {
               color="primary"
               hide-details
               density="compact"
-              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+              :disabled="
+                !form.offline_download.enabled ||
+                !form.offline_download.watch_completion ||
+                form.offline_download.trigger_neo_transfer
+              "
             />
             <VSwitch
               v-model="form.offline_download.delete_after_upload"
@@ -639,6 +673,116 @@ function submit() {
                   />
                 </template>
               </VTextField>
+            </VCol>
+          </VRow>
+        </div>
+
+        <div class="mv-cfg__section mv-cfg__section--divided">
+          <div class="mv-cfg__section-title">离线完成后 NEO 云端识别整理</div>
+          <div class="mv-cfg__section-desc">
+            任务完成后由 NEO 在 115 内云端识别重命名并秒移到中转目录，再由 Muvyo 目录监控移入 /media 生成 STRM（开启后自动跳过离线源目录的直接 STRM 生成；外部监听首次仅建基线不回溯历史）
+          </div>
+
+          <div class="mv-switch-grid mt-3">
+            <VSwitch
+              v-model="form.offline_download.trigger_neo_transfer"
+              label="离线完成后自动调用 NEO 识别整理"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+            />
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_type_folder"
+              label="整理时按电影 / 电视剧分目录"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.trigger_neo_transfer"
+            />
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_category_folder"
+              label="整理时按二级分类分目录"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.trigger_neo_transfer"
+            />
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_cleanup_empty_dir"
+              label="移动后清理空离线任务子目录"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="
+                !form.offline_download.trigger_neo_transfer || form.offline_download.neo_transfer_type !== 'move'
+              "
+            />
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_scrape"
+              label="中转整理时同时刮削（建议关闭）"
+              color="warning"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.trigger_neo_transfer"
+            />
+          </div>
+
+          <VRow dense class="mt-3">
+            <VCol cols="12" md="6">
+              <VTextField
+                v-model="form.offline_download.neo_transfer_target_path"
+                label="NEO 整理输出中转目录（115 路径）"
+                placeholder="/115中转（由 Muvyo 目录监控移入 /media）"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              >
+                <template #append-inner>
+                  <VBtn
+                    icon="mdi-cloud-outline"
+                    size="x-small"
+                    variant="text"
+                    title="选择云盘中转目录"
+                    @click.stop="
+                      openPicker(
+                        'cloud',
+                        form.offline_download.neo_transfer_target_path || '/',
+                        form.offline_download.default_storage || form.default_storage,
+                        '选择 NEO 整理输出中转目录',
+                        res => {
+                          form.offline_download.neo_transfer_target_path = res.path
+                        },
+                      )
+                    "
+                  />
+                </template>
+              </VTextField>
+            </VCol>
+            <VCol cols="6" md="3">
+              <VSelect
+                v-model="form.offline_download.neo_transfer_type"
+                label="云端整理方式"
+                :items="[
+                  { title: '移动（云端秒移）', value: 'move' },
+                  { title: '复制（保留原件）', value: 'copy' },
+                ]"
+                item-title="title"
+                item-value="value"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              />
+            </VCol>
+            <VCol cols="6" md="3">
+              <VTextField
+                v-model="form.offline_download.neo_transfer_storage"
+                label="NEO 115 存储标识"
+                placeholder="u115"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              />
             </VCol>
           </VRow>
         </div>

@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import Config, { _ as _export_sfc, M as MvDirPickerDialog } from './__federation_expose_Config-6feSQxoC.js';
+import Config, { _ as _export_sfc, M as MvDirPickerDialog } from './__federation_expose_Config-HSXXyrWp.js';
 
 function formatBytes(bytes) {
   const num = Number(bytes || 0);
@@ -67,113 +67,119 @@ const _hoisted_14$1 = {
   key: 0,
   class: "inbox-detect-bar mt-2"
 };
-const _hoisted_15$1 = {
-  key: 0,
-  class: "text-caption text-medium-emphasis mv-tabular"
-};
-const _hoisted_16$1 = { class: "text-primary" };
+const _hoisted_15$1 = { class: "text-caption text-medium-emphasis d-flex align-center ga-1" };
+const _hoisted_16$1 = { class: "text-primary mv-mono" };
 const _hoisted_17$1 = {
   key: 1,
-  class: "d-flex align-center ga-2"
+  class: "inbox-detect-bar mt-2"
 };
 const _hoisted_18$1 = {
   key: 0,
+  class: "text-caption text-medium-emphasis mv-tabular"
+};
+const _hoisted_19$1 = { class: "text-primary" };
+const _hoisted_20$1 = {
+  key: 1,
+  class: "d-flex align-center ga-2"
+};
+const _hoisted_21$1 = {
+  key: 0,
   class: "inbox-dir-pills mt-2"
 };
-const _hoisted_19$1 = ["onClick"];
-const _hoisted_20$1 = { class: "mv-table-card" };
-const _hoisted_21$1 = { class: "mv-table-head" };
-const _hoisted_22$1 = { class: "d-flex align-center flex-wrap ga-2" };
-const _hoisted_23$1 = { class: "mv-section-title" };
-const _hoisted_24$1 = { class: "text-caption text-medium-emphasis ml-1 mv-tabular" };
-const _hoisted_25$1 = { class: "inbox-filter-strip" };
-const _hoisted_26$1 = ["onClick"];
-const _hoisted_27$1 = { class: "d-flex align-center ga-2" };
-const _hoisted_28$1 = {
+const _hoisted_22$1 = ["onClick"];
+const _hoisted_23$1 = { class: "mv-table-card" };
+const _hoisted_24$1 = { class: "mv-table-head" };
+const _hoisted_25$1 = { class: "d-flex align-center flex-wrap ga-2" };
+const _hoisted_26$1 = { class: "mv-section-title" };
+const _hoisted_27$1 = { class: "text-caption text-medium-emphasis ml-1 mv-tabular" };
+const _hoisted_28$1 = { class: "inbox-filter-strip" };
+const _hoisted_29$1 = ["onClick"];
+const _hoisted_30$1 = { class: "d-flex align-center ga-2" };
+const _hoisted_31$1 = {
   key: 0,
   class: "px-4 py-3 text-caption text-warning"
 };
-const _hoisted_29$1 = {
+const _hoisted_32$1 = {
   key: 1,
   class: "mv-empty-box"
 };
-const _hoisted_30$1 = { class: "mv-desktop-only" };
-const _hoisted_31$1 = { style: { "max-width": "460px" } };
-const _hoisted_32$1 = ["title"];
-const _hoisted_33$1 = { class: "text-caption text-medium-emphasis mv-mono text-truncate" };
-const _hoisted_34$1 = { class: "text-no-wrap mv-tabular" };
-const _hoisted_35$1 = { class: "d-flex align-center justify-space-between ga-2 mb-1" };
-const _hoisted_36$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_37$1 = { class: "text-no-wrap text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_38$1 = { class: "text-right text-no-wrap" };
-const _hoisted_39$1 = { class: "mv-mobile-only pa-3" };
-const _hoisted_40$1 = { class: "mv-list-group" };
-const _hoisted_41$1 = { class: "d-flex align-center justify-space-between ga-2 mb-1" };
-const _hoisted_42$1 = { class: "font-weight-medium text-body-2 text-truncate min-w-0" };
-const _hoisted_43$1 = { class: "d-flex align-center justify-space-between ga-2" };
-const _hoisted_44$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_45$1 = { class: "d-flex align-center ga-1" };
-const _hoisted_46$1 = {
+const _hoisted_33$1 = { class: "mv-desktop-only" };
+const _hoisted_34$1 = { style: { "max-width": "460px" } };
+const _hoisted_35$1 = ["title"];
+const _hoisted_36$1 = { class: "text-caption text-medium-emphasis mv-mono text-truncate" };
+const _hoisted_37$1 = { class: "text-no-wrap mv-tabular" };
+const _hoisted_38$1 = { class: "d-flex align-center justify-space-between ga-2 mb-1" };
+const _hoisted_39$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_40$1 = { class: "text-no-wrap text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_41$1 = { class: "text-right text-no-wrap" };
+const _hoisted_42$1 = { class: "mv-mobile-only pa-3" };
+const _hoisted_43$1 = { class: "mv-list-group" };
+const _hoisted_44$1 = { class: "d-flex align-center justify-space-between ga-2 mb-1" };
+const _hoisted_45$1 = { class: "font-weight-medium text-body-2 text-truncate min-w-0" };
+const _hoisted_46$1 = { class: "d-flex align-center justify-space-between ga-2" };
+const _hoisted_47$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_48$1 = { class: "d-flex align-center ga-1" };
+const _hoisted_49$1 = {
   key: 0,
   class: "inbox-pager"
 };
-const _hoisted_47$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_48$1 = { class: "d-flex ga-1" };
-const _hoisted_49$1 = { class: "mv-card mb-3" };
-const _hoisted_50$1 = { class: "inbox-head" };
-const _hoisted_51$1 = {
+const _hoisted_50$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_51$1 = { class: "d-flex ga-1" };
+const _hoisted_52$1 = { class: "mv-card mb-3" };
+const _hoisted_53$1 = { class: "inbox-head" };
+const _hoisted_54$1 = {
   key: 0,
   class: "inbox-dir-pills mt-2"
 };
-const _hoisted_52$1 = ["onClick"];
-const _hoisted_53$1 = { class: "d-flex align-center justify-space-between flex-wrap ga-2 mt-3" };
-const _hoisted_54$1 = { class: "d-flex flex-wrap ga-2" };
-const _hoisted_55$1 = {
+const _hoisted_55$1 = ["onClick"];
+const _hoisted_56$1 = { class: "d-flex align-center justify-space-between flex-wrap ga-2 mt-3" };
+const _hoisted_57$1 = { class: "d-flex flex-wrap ga-2" };
+const _hoisted_58$1 = {
   key: 1,
   class: "inbox-well mt-3"
 };
-const _hoisted_56$1 = { class: "d-flex align-center justify-space-between flex-wrap ga-2" };
-const _hoisted_57$1 = { class: "font-weight-medium text-body-2" };
-const _hoisted_58$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_59$1 = {
+const _hoisted_59$1 = { class: "d-flex align-center justify-space-between flex-wrap ga-2" };
+const _hoisted_60$1 = { class: "font-weight-medium text-body-2" };
+const _hoisted_61$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_62$1 = {
   key: 0,
   class: "inbox-browse-list mt-2"
 };
-const _hoisted_60$1 = ["onClick"];
-const _hoisted_61$1 = { class: "text-body-2 text-truncate flex-grow-1" };
-const _hoisted_62$1 = {
+const _hoisted_63$1 = ["onClick"];
+const _hoisted_64$1 = { class: "text-body-2 text-truncate flex-grow-1" };
+const _hoisted_65$1 = {
   key: 0,
   class: "text-caption text-medium-emphasis mv-tabular flex-shrink-0"
 };
-const _hoisted_63$1 = { class: "mv-table-card" };
-const _hoisted_64$1 = { class: "mv-table-head" };
-const _hoisted_65$1 = {
+const _hoisted_66$1 = { class: "mv-table-card" };
+const _hoisted_67$1 = { class: "mv-table-head" };
+const _hoisted_68$1 = {
   key: 0,
   class: "mv-empty-box"
 };
-const _hoisted_66$1 = { class: "mv-desktop-only" };
-const _hoisted_67$1 = { class: "text-no-wrap text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_68$1 = { class: "mv-mono text-caption" };
-const _hoisted_69$1 = { class: "text-right text-no-wrap" };
-const _hoisted_70$1 = { class: "mv-mobile-only pa-3" };
-const _hoisted_71$1 = { class: "mv-list-group" };
-const _hoisted_72$1 = { class: "d-flex align-center justify-space-between ga-2 mb-1" };
-const _hoisted_73$1 = { class: "font-weight-medium text-body-2 text-truncate min-w-0" };
-const _hoisted_74$1 = { class: "text-caption text-medium-emphasis mv-mono" };
-const _hoisted_75$1 = { class: "d-flex align-center justify-space-between mt-1" };
-const _hoisted_76$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
-const _hoisted_77$1 = { class: "d-flex ga-1" };
-const _hoisted_78$1 = { class: "mv-dialog__header" };
-const _hoisted_79$1 = { class: "d-flex align-center ga-2" };
-const _hoisted_80$1 = { class: "text-body-2 mb-2" };
-const _hoisted_81$1 = { class: "d-flex justify-end ga-2 mt-4" };
-const _hoisted_82$1 = { class: "mv-dialog__header" };
-const _hoisted_83$1 = { class: "d-flex align-center ga-2" };
-const _hoisted_84$1 = {
+const _hoisted_69$1 = { class: "mv-desktop-only" };
+const _hoisted_70$1 = { class: "text-no-wrap text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_71$1 = { class: "mv-mono text-caption" };
+const _hoisted_72$1 = { class: "text-right text-no-wrap" };
+const _hoisted_73$1 = { class: "mv-mobile-only pa-3" };
+const _hoisted_74$1 = { class: "mv-list-group" };
+const _hoisted_75$1 = { class: "d-flex align-center justify-space-between ga-2 mb-1" };
+const _hoisted_76$1 = { class: "font-weight-medium text-body-2 text-truncate min-w-0" };
+const _hoisted_77$1 = { class: "text-caption text-medium-emphasis mv-mono" };
+const _hoisted_78$1 = { class: "d-flex align-center justify-space-between mt-1" };
+const _hoisted_79$1 = { class: "text-caption text-medium-emphasis mv-tabular" };
+const _hoisted_80$1 = { class: "d-flex ga-1" };
+const _hoisted_81$1 = { class: "mv-dialog__header" };
+const _hoisted_82$1 = { class: "d-flex align-center ga-2" };
+const _hoisted_83$1 = { class: "text-body-2 mb-2" };
+const _hoisted_84$1 = { class: "d-flex justify-end ga-2 mt-4" };
+const _hoisted_85$1 = { class: "mv-dialog__header" };
+const _hoisted_86$1 = { class: "d-flex align-center ga-2" };
+const _hoisted_87$1 = {
   key: 0,
   class: "text-caption text-error mt-2"
 };
-const _hoisted_85$1 = { class: "d-flex justify-end ga-2 mt-4" };
+const _hoisted_88$1 = { class: "d-flex justify-end ga-2 mt-4" };
 const {computed: computed$1,onBeforeUnmount: onBeforeUnmount$1,onMounted: onMounted$1,reactive: reactive$1,ref: ref$1,watch: watch$1} = await importShared('vue');
 const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   __name: "CloudInboxPanel",
@@ -239,6 +245,11 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
     });
     const isBtRoute = computed$1(() => offlineRoute.value === "bt");
     const isPan123 = computed$1(() => offlineDriveType.value === "123pan" && !isBtRoute.value);
+    const neoTransferTargetPath = computed$1(() => String(props.config?.offline_download?.neo_transfer_target_path || "").trim());
+    const neoTransferAutoEnabled = computed$1(
+      () => Boolean(props.config?.offline_download?.trigger_neo_transfer) && Boolean(neoTransferTargetPath.value)
+    );
+    const transferringHash = ref$1("");
     const storageOptions = computed$1(() => {
       if (routeDrives.value.length) {
         return routeDrives.value.map((d) => ({
@@ -482,6 +493,37 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
       deleteDialog.task = task;
       deleteDialog.delSource = String(task.info_hash || "").startsWith("bt:");
       deleteDialog.open = true;
+    }
+    async function triggerNeoTransfer(task) {
+      if (!props.api?.post) return;
+      if (!neoTransferTargetPath.value) {
+        emit("notify", "请先在插件配置「离线与转存」中填写 NEO 整理输出中转目录", "warning");
+        return;
+      }
+      const key = task.info_hash || task.name || "";
+      transferringHash.value = key;
+      try {
+        const res = await props.api.post(`plugin/${props.pluginId}/offline/transfer`, {
+          info_hash: task.info_hash,
+          name: task.name || "",
+          file_id: task.file_id || "",
+          pick_code: task.pick_code || "",
+          del_path: task.del_path || "",
+          wp_path: offlineForm.wp_path.trim(),
+          storage: offlineStorage.value,
+          target_path: neoTransferTargetPath.value
+        });
+        if (res?.success) {
+          emit("notify", res.message || `已触发 NEO 云端整理至 ${neoTransferTargetPath.value}`, "success");
+          emit("updated");
+        } else {
+          emit("notify", res?.message || "NEO 云端整理失败", "warning");
+        }
+      } catch (err) {
+        emit("notify", err?.message || "触发 NEO 云端整理异常", "error");
+      } finally {
+        transferringHash.value = "";
+      }
     }
     async function confirmDeleteTask() {
       if (!deleteDialog.task) return;
@@ -830,11 +872,23 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
               "hide-details": "",
               placeholder: isBtRoute.value ? "粘贴磁力链接，每行一条：magnet:?xt=urn:btih:..." : "粘贴 magnet:? / ed2k:// / http(s):// 链接（每行一条或直接粘贴整段介绍文本）"
             }, null, 8, ["modelValue", "placeholder"]),
-            detectedLinks.value.total > 0 || detectedLinks.value.shareUrl ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_14$1, [
-              detectedLinks.value.total > 0 ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_15$1, [
-                _cache[32] || (_cache[32] = _createTextVNode$1(" 已识别 ", -1)),
-                _createElementVNode$1("strong", _hoisted_16$1, _toDisplayString$1(detectedLinks.value.total), 1),
-                _cache[33] || (_cache[33] = _createTextVNode$1(" 条离线链接 ", -1)),
+            neoTransferAutoEnabled.value ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_14$1, [
+              _createElementVNode$1("span", _hoisted_15$1, [
+                _createVNode$1(_component_VIcon, {
+                  icon: "mdi-folder-move-outline",
+                  size: "14",
+                  color: "primary"
+                }),
+                _cache[32] || (_cache[32] = _createTextVNode$1(" 自动联动：离线完成 → NEO 115 识别整理至 ", -1)),
+                _createElementVNode$1("strong", _hoisted_16$1, _toDisplayString$1(neoTransferTargetPath.value), 1),
+                _cache[33] || (_cache[33] = _createTextVNode$1(" → Muvyo 目录监控入库出 STRM ", -1))
+              ])
+            ])) : _createCommentVNode$1("", true),
+            detectedLinks.value.total > 0 || detectedLinks.value.shareUrl ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_17$1, [
+              detectedLinks.value.total > 0 ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_18$1, [
+                _cache[34] || (_cache[34] = _createTextVNode$1(" 已识别 ", -1)),
+                _createElementVNode$1("strong", _hoisted_19$1, _toDisplayString$1(detectedLinks.value.total), 1),
+                _cache[35] || (_cache[35] = _createTextVNode$1(" 条离线链接 ", -1)),
                 detectedLinks.value.magnet ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 0 }, [
                   _createTextVNode$1(" · 磁力 " + _toDisplayString$1(detectedLinks.value.magnet), 1)
                 ], 64)) : _createCommentVNode$1("", true),
@@ -845,15 +899,15 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   _createTextVNode$1(" · 直链 " + _toDisplayString$1(detectedLinks.value.direct), 1)
                 ], 64)) : _createCommentVNode$1("", true)
               ])) : _createCommentVNode$1("", true),
-              detectedLinks.value.shareUrl ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_17$1, [
-                _cache[35] || (_cache[35] = _createElementVNode$1("span", { class: "text-caption text-warning" }, "检测到 115 分享链接，应使用分享转存", -1)),
+              detectedLinks.value.shareUrl ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_20$1, [
+                _cache[37] || (_cache[37] = _createElementVNode$1("span", { class: "text-caption text-warning" }, "检测到 115 分享链接，应使用分享转存", -1)),
                 _createVNode$1(_component_VBtn, {
                   size: "x-small",
                   variant: "tonal",
                   color: "warning",
                   onClick: switchToShareWithLink
                 }, {
-                  default: _withCtx$1(() => [..._cache[34] || (_cache[34] = [
+                  default: _withCtx$1(() => [..._cache[36] || (_cache[36] = [
                     _createTextVNode$1(" 转到分享转存 ", -1)
                   ])]),
                   _: 1
@@ -901,8 +955,8 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       ]),
                       _: 1
                     }, 8, ["modelValue"]),
-                    quickCloudDirs.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_18$1, [
-                      _cache[36] || (_cache[36] = _createElementVNode$1("span", { class: "text-caption text-medium-emphasis mr-1" }, "快捷目录:", -1)),
+                    quickCloudDirs.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_21$1, [
+                      _cache[38] || (_cache[38] = _createElementVNode$1("span", { class: "text-caption text-medium-emphasis mr-1" }, "快捷目录:", -1)),
                       (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(quickCloudDirs.value, (dir) => {
                         return _openBlock$1(), _createElementBlock$1("button", {
                           key: dir.path,
@@ -915,7 +969,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                             size: "13"
                           }),
                           _createElementVNode$1("span", null, _toDisplayString$1(dir.name), 1)
-                        ], 10, _hoisted_19$1);
+                        ], 10, _hoisted_22$1);
                       }), 128))
                     ])) : _createCommentVNode$1("", true)
                   ]),
@@ -943,7 +997,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       variant: "text",
                       onClick: _cache[6] || (_cache[6] = ($event) => offlineForm.urls = "")
                     }, {
-                      default: _withCtx$1(() => [..._cache[37] || (_cache[37] = [
+                      default: _withCtx$1(() => [..._cache[39] || (_cache[39] = [
                         _createTextVNode$1(" 清空 ", -1)
                       ])]),
                       _: 1
@@ -957,7 +1011,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       disabled: !offlineForm.urls.trim(),
                       onClick: submitOffline
                     }, {
-                      default: _withCtx$1(() => [..._cache[38] || (_cache[38] = [
+                      default: _withCtx$1(() => [..._cache[40] || (_cache[40] = [
                         _createTextVNode$1(" 提交离线下载 ", -1)
                       ])]),
                       _: 1
@@ -969,14 +1023,14 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
               _: 1
             })
           ]),
-          _createElementVNode$1("div", _hoisted_20$1, [
-            _createElementVNode$1("div", _hoisted_21$1, [
-              _createElementVNode$1("div", _hoisted_22$1, [
-                _createElementVNode$1("div", _hoisted_23$1, [
-                  _cache[39] || (_cache[39] = _createTextVNode$1(" 离线任务列表 ", -1)),
-                  _createElementVNode$1("span", _hoisted_24$1, "(" + _toDisplayString$1(taskTotal.value) + ")", 1)
+          _createElementVNode$1("div", _hoisted_23$1, [
+            _createElementVNode$1("div", _hoisted_24$1, [
+              _createElementVNode$1("div", _hoisted_25$1, [
+                _createElementVNode$1("div", _hoisted_26$1, [
+                  _cache[41] || (_cache[41] = _createTextVNode$1(" 离线任务列表 ", -1)),
+                  _createElementVNode$1("span", _hoisted_27$1, "(" + _toDisplayString$1(taskTotal.value) + ")", 1)
                 ]),
-                _createElementVNode$1("div", _hoisted_25$1, [
+                _createElementVNode$1("div", _hoisted_28$1, [
                   (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1([
                     { key: "all", label: `全部 ${taskCounts.value.total}` },
                     { key: "active", label: `进行中 ${taskCounts.value.active}` },
@@ -988,11 +1042,11 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       type: "button",
                       class: _normalizeClass$1(["inbox-filter-pill mv-tabular", { "is-active": taskFilter.value === opt.key }]),
                       onClick: ($event) => taskFilter.value = opt.key
-                    }, _toDisplayString$1(opt.label), 11, _hoisted_26$1);
+                    }, _toDisplayString$1(opt.label), 11, _hoisted_29$1);
                   }), 128))
                 ])
               ]),
-              _createElementVNode$1("div", _hoisted_27$1, [
+              _createElementVNode$1("div", _hoisted_30$1, [
                 taskCounts.value.active > 0 ? (_openBlock$1(), _createBlock$1(_component_VChip, {
                   key: 0,
                   size: "x-small",
@@ -1007,7 +1061,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       color: "info",
                       class: "mr-1"
                     }),
-                    _cache[40] || (_cache[40] = _createTextVNode$1(" 自动刷新 ", -1))
+                    _cache[42] || (_cache[42] = _createTextVNode$1(" 自动刷新 ", -1))
                   ]),
                   _: 1
                 })) : _createCommentVNode$1("", true),
@@ -1018,7 +1072,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   loading: offlineLoading.value,
                   onClick: _cache[7] || (_cache[7] = ($event) => loadOfflineOverview(false))
                 }, {
-                  default: _withCtx$1(() => [..._cache[41] || (_cache[41] = [
+                  default: _withCtx$1(() => [..._cache[43] || (_cache[43] = [
                     _createTextVNode$1(" 刷新 ", -1)
                   ])]),
                   _: 1
@@ -1030,25 +1084,25 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   disabled: !tasks.value.length,
                   onClick: _cache[8] || (_cache[8] = ($event) => clearDialog.open = true)
                 }, {
-                  default: _withCtx$1(() => [..._cache[42] || (_cache[42] = [
+                  default: _withCtx$1(() => [..._cache[44] || (_cache[44] = [
                     _createTextVNode$1(" 批量清理 ", -1)
                   ])]),
                   _: 1
                 }, 8, ["disabled"])
               ])
             ]),
-            offlineErrors.value.length && !tasks.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_28$1, _toDisplayString$1(offlineErrors.value.join("；")), 1)) : _createCommentVNode$1("", true),
-            !filteredTasks.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_29$1, [
+            offlineErrors.value.length && !tasks.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_31$1, _toDisplayString$1(offlineErrors.value.join("；")), 1)) : _createCommentVNode$1("", true),
+            !filteredTasks.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_32$1, [
               _createVNode$1(_component_VIcon, {
                 icon: "mdi-cloud-download-outline",
                 size: "26"
               }),
               _createElementVNode$1("div", null, _toDisplayString$1(tasks.value.length ? "当前筛选条件下无匹配任务" : "暂无离线下载任务"), 1)
             ])) : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 2 }, [
-              _createElementVNode$1("div", _hoisted_30$1, [
+              _createElementVNode$1("div", _hoisted_33$1, [
                 _createVNode$1(_component_VTable, { density: "comfortable" }, {
                   default: _withCtx$1(() => [
-                    _cache[43] || (_cache[43] = _createElementVNode$1("thead", null, [
+                    _cache[45] || (_cache[45] = _createElementVNode$1("thead", null, [
                       _createElementVNode$1("tr", null, [
                         _createElementVNode$1("th", null, "任务名称"),
                         _createElementVNode$1("th", { style: { "width": "110px" } }, "大小"),
@@ -1065,16 +1119,16 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                         return _openBlock$1(), _createElementBlock$1("tr", {
                           key: task.info_hash
                         }, [
-                          _createElementVNode$1("td", _hoisted_31$1, [
+                          _createElementVNode$1("td", _hoisted_34$1, [
                             _createElementVNode$1("div", {
                               class: "font-weight-medium text-truncate",
                               title: task.name || task.info_hash
-                            }, _toDisplayString$1(task.name || task.info_hash), 9, _hoisted_32$1),
-                            _createElementVNode$1("div", _hoisted_33$1, _toDisplayString$1(task.info_hash), 1)
+                            }, _toDisplayString$1(task.name || task.info_hash), 9, _hoisted_35$1),
+                            _createElementVNode$1("div", _hoisted_36$1, _toDisplayString$1(task.info_hash), 1)
                           ]),
-                          _createElementVNode$1("td", _hoisted_34$1, _toDisplayString$1(task.size ? _unref$1(formatBytes)(task.size) : "-"), 1),
+                          _createElementVNode$1("td", _hoisted_37$1, _toDisplayString$1(task.size ? _unref$1(formatBytes)(task.size) : "-"), 1),
                           _createElementVNode$1("td", null, [
-                            _createElementVNode$1("div", _hoisted_35$1, [
+                            _createElementVNode$1("div", _hoisted_38$1, [
                               _createVNode$1(_component_VChip, {
                                 size: "x-small",
                                 variant: "tonal",
@@ -1085,7 +1139,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                                 ]),
                                 _: 2
                               }, 1032, ["color"]),
-                              _createElementVNode$1("span", _hoisted_36$1, [
+                              _createElementVNode$1("span", _hoisted_39$1, [
                                 _createTextVNode$1(_toDisplayString$1(taskPercent(task)) + "% ", 1),
                                 _unref$1(formatSpeed)(task.rateDownload) ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 0 }, [
                                   _createTextVNode$1(" · " + _toDisplayString$1(_unref$1(formatSpeed)(task.rateDownload)), 1)
@@ -1099,10 +1153,20 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                               rounded: ""
                             }, null, 8, ["model-value", "color"])
                           ]),
-                          _createElementVNode$1("td", _hoisted_37$1, _toDisplayString$1(_unref$1(formatTimeShort)(task.add_time)), 1),
-                          _createElementVNode$1("td", _hoisted_38$1, [
-                            task.url ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
+                          _createElementVNode$1("td", _hoisted_40$1, _toDisplayString$1(_unref$1(formatTimeShort)(task.add_time)), 1),
+                          _createElementVNode$1("td", _hoisted_41$1, [
+                            isTaskFinished(task) ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
                               key: 0,
+                              icon: "mdi-folder-move-outline",
+                              size: "x-small",
+                              variant: "text",
+                              color: "primary",
+                              loading: transferringHash.value === (task.info_hash || task.name || ""),
+                              title: neoTransferTargetPath.value ? `使用 NEO 识别整理至 ${neoTransferTargetPath.value}` : "使用 NEO 云端识别整理（需先配置中转目录）",
+                              onClick: ($event) => triggerNeoTransfer(task)
+                            }, null, 8, ["loading", "title", "onClick"])) : _createCommentVNode$1("", true),
+                            task.url ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
+                              key: 1,
                               icon: "mdi-content-copy",
                               size: "x-small",
                               variant: "text",
@@ -1125,15 +1189,15 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   _: 1
                 })
               ]),
-              _createElementVNode$1("div", _hoisted_39$1, [
-                _createElementVNode$1("div", _hoisted_40$1, [
+              _createElementVNode$1("div", _hoisted_42$1, [
+                _createElementVNode$1("div", _hoisted_43$1, [
                   (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(filteredTasks.value, (task) => {
                     return _openBlock$1(), _createElementBlock$1("div", {
                       key: task.info_hash,
                       class: "mv-list-row"
                     }, [
-                      _createElementVNode$1("div", _hoisted_41$1, [
-                        _createElementVNode$1("span", _hoisted_42$1, _toDisplayString$1(task.name || task.info_hash), 1),
+                      _createElementVNode$1("div", _hoisted_44$1, [
+                        _createElementVNode$1("span", _hoisted_45$1, _toDisplayString$1(task.name || task.info_hash), 1),
                         _createVNode$1(_component_VChip, {
                           size: "x-small",
                           variant: "tonal",
@@ -1153,11 +1217,20 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                         rounded: "",
                         class: "my-2"
                       }, null, 8, ["model-value", "color"]),
-                      _createElementVNode$1("div", _hoisted_43$1, [
-                        _createElementVNode$1("span", _hoisted_44$1, _toDisplayString$1(task.size ? _unref$1(formatBytes)(task.size) : "-") + " · " + _toDisplayString$1(taskPercent(task)) + "% · " + _toDisplayString$1(_unref$1(formatTimeShort)(task.add_time)), 1),
-                        _createElementVNode$1("div", _hoisted_45$1, [
-                          task.url ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
+                      _createElementVNode$1("div", _hoisted_46$1, [
+                        _createElementVNode$1("span", _hoisted_47$1, _toDisplayString$1(task.size ? _unref$1(formatBytes)(task.size) : "-") + " · " + _toDisplayString$1(taskPercent(task)) + "% · " + _toDisplayString$1(_unref$1(formatTimeShort)(task.add_time)), 1),
+                        _createElementVNode$1("div", _hoisted_48$1, [
+                          isTaskFinished(task) ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
                             key: 0,
+                            icon: "mdi-folder-move-outline",
+                            size: "x-small",
+                            variant: "text",
+                            color: "primary",
+                            loading: transferringHash.value === (task.info_hash || task.name || ""),
+                            onClick: ($event) => triggerNeoTransfer(task)
+                          }, null, 8, ["loading", "onClick"])) : _createCommentVNode$1("", true),
+                          task.url ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
+                            key: 1,
                             icon: "mdi-content-copy",
                             size: "x-small",
                             variant: "text",
@@ -1176,9 +1249,9 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   }), 128))
                 ])
               ]),
-              taskPageCount.value > 1 ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_46$1, [
-                _createElementVNode$1("span", _hoisted_47$1, " 第 " + _toDisplayString$1(taskPage.value) + " / " + _toDisplayString$1(taskPageCount.value) + " 页 · 共 " + _toDisplayString$1(taskTotal.value) + " 条 ", 1),
-                _createElementVNode$1("div", _hoisted_48$1, [
+              taskPageCount.value > 1 ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_49$1, [
+                _createElementVNode$1("span", _hoisted_50$1, " 第 " + _toDisplayString$1(taskPage.value) + " / " + _toDisplayString$1(taskPageCount.value) + " 页 · 共 " + _toDisplayString$1(taskTotal.value) + " 条 ", 1),
+                _createElementVNode$1("div", _hoisted_51$1, [
                   _createVNode$1(_component_VBtn, {
                     icon: "mdi-chevron-left",
                     size: "x-small",
@@ -1198,9 +1271,9 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             ], 64))
           ])
         ], 64)) : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 1 }, [
-          _createElementVNode$1("div", _hoisted_49$1, [
-            _createElementVNode$1("div", _hoisted_50$1, [
-              _cache[44] || (_cache[44] = _createElementVNode$1("div", null, [
+          _createElementVNode$1("div", _hoisted_52$1, [
+            _createElementVNode$1("div", _hoisted_53$1, [
+              _cache[46] || (_cache[46] = _createElementVNode$1("div", null, [
                 _createElementVNode$1("div", { class: "mv-section-title" }, "115 分享链接转存"),
                 _createElementVNode$1("div", { class: "mv-subtitle" }, "解析预览后可勾选部分文件或整链转存，也支持消息通道自动转存")
               ], -1)),
@@ -1297,8 +1370,8 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
               ]),
               _: 1
             }),
-            quickCloudDirs.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_51$1, [
-              _cache[45] || (_cache[45] = _createElementVNode$1("span", { class: "text-caption text-medium-emphasis mr-1" }, "快捷目录:", -1)),
+            quickCloudDirs.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_54$1, [
+              _cache[47] || (_cache[47] = _createElementVNode$1("span", { class: "text-caption text-medium-emphasis mr-1" }, "快捷目录:", -1)),
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(quickCloudDirs.value, (dir) => {
                 return _openBlock$1(), _createElementBlock$1("button", {
                   key: dir.path,
@@ -1311,10 +1384,10 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                     size: "13"
                   }),
                   _createElementVNode$1("span", null, _toDisplayString$1(dir.name), 1)
-                ], 10, _hoisted_52$1);
+                ], 10, _hoisted_55$1);
               }), 128))
             ])) : _createCommentVNode$1("", true),
-            _createElementVNode$1("div", _hoisted_53$1, [
+            _createElementVNode$1("div", _hoisted_56$1, [
               _createVNode$1(_component_VSwitch, {
                 modelValue: shareForm.trigger_strm_after,
                 "onUpdate:modelValue": _cache[16] || (_cache[16] = ($event) => shareForm.trigger_strm_after = $event),
@@ -1323,7 +1396,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 density: "compact",
                 "hide-details": ""
               }, null, 8, ["modelValue"]),
-              _createElementVNode$1("div", _hoisted_54$1, [
+              _createElementVNode$1("div", _hoisted_57$1, [
                 _createVNode$1(_component_VBtn, {
                   size: "small",
                   variant: "tonal",
@@ -1331,7 +1404,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   loading: shareForm.parsing || shareForm.browsing,
                   onClick: parseAndBrowseShare
                 }, {
-                  default: _withCtx$1(() => [..._cache[46] || (_cache[46] = [
+                  default: _withCtx$1(() => [..._cache[48] || (_cache[48] = [
                     _createTextVNode$1(" 解析预览 ", -1)
                   ])]),
                   _: 1
@@ -1351,17 +1424,17 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 }, 8, ["loading"])
               ])
             ]),
-            shareForm.parsed ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_55$1, [
-              _createElementVNode$1("div", _hoisted_56$1, [
-                _createElementVNode$1("div", _hoisted_57$1, _toDisplayString$1(shareForm.parsed.title || shareForm.parsed.share_title || shareForm.parsed.share_code || "已解析"), 1),
-                _createElementVNode$1("span", _hoisted_58$1, [
+            shareForm.parsed ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_58$1, [
+              _createElementVNode$1("div", _hoisted_59$1, [
+                _createElementVNode$1("div", _hoisted_60$1, _toDisplayString$1(shareForm.parsed.title || shareForm.parsed.share_title || shareForm.parsed.share_code || "已解析"), 1),
+                _createElementVNode$1("span", _hoisted_61$1, [
                   _createTextVNode$1(" 文件数 " + _toDisplayString$1(shareForm.parsed.count ?? shareForm.parsed.file_count ?? shareForm.browseItems.length) + " ", 1),
                   shareForm.selectedFileIds.length ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 0 }, [
                     _createTextVNode$1(" · 已勾选 " + _toDisplayString$1(shareForm.selectedFileIds.length) + " 项 ", 1)
                   ], 64)) : _createCommentVNode$1("", true)
                 ])
               ]),
-              shareForm.browseItems.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_59$1, [
+              shareForm.browseItems.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_62$1, [
                 (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(shareForm.browseItems.slice(0, 50), (item, idx) => {
                   return _openBlock$1(), _createElementBlock$1("div", {
                     key: browseItemId(item) || idx,
@@ -1381,16 +1454,16 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       size: "16",
                       class: "flex-shrink-0 text-medium-emphasis"
                     }, null, 8, ["icon"]),
-                    _createElementVNode$1("span", _hoisted_61$1, _toDisplayString$1(browseItemName(item)), 1),
-                    item.s || item.size ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_62$1, _toDisplayString$1(_unref$1(formatBytes)(item.s || item.size)), 1)) : _createCommentVNode$1("", true)
-                  ], 8, _hoisted_60$1);
+                    _createElementVNode$1("span", _hoisted_64$1, _toDisplayString$1(browseItemName(item)), 1),
+                    item.s || item.size ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_65$1, _toDisplayString$1(_unref$1(formatBytes)(item.s || item.size)), 1)) : _createCommentVNode$1("", true)
+                  ], 8, _hoisted_63$1);
                 }), 128))
               ])) : _createCommentVNode$1("", true)
             ])) : _createCommentVNode$1("", true)
           ]),
-          _createElementVNode$1("div", _hoisted_63$1, [
-            _createElementVNode$1("div", _hoisted_64$1, [
-              _cache[48] || (_cache[48] = _createElementVNode$1("div", { class: "mv-section-title" }, "最近转存记录", -1)),
+          _createElementVNode$1("div", _hoisted_66$1, [
+            _createElementVNode$1("div", _hoisted_67$1, [
+              _cache[50] || (_cache[50] = _createElementVNode$1("div", { class: "mv-section-title" }, "最近转存记录", -1)),
               _createVNode$1(_component_VBtn, {
                 size: "small",
                 variant: "text",
@@ -1398,23 +1471,23 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 loading: shareLoading.value,
                 onClick: _cache[18] || (_cache[18] = ($event) => loadShareRecords(false))
               }, {
-                default: _withCtx$1(() => [..._cache[47] || (_cache[47] = [
+                default: _withCtx$1(() => [..._cache[49] || (_cache[49] = [
                   _createTextVNode$1(" 刷新 ", -1)
                 ])]),
                 _: 1
               }, 8, ["loading"])
             ]),
-            !shareRecords.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_65$1, [
+            !shareRecords.value.length ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_68$1, [
               _createVNode$1(_component_VIcon, {
                 icon: "mdi-link-variant",
                 size: "26"
               }),
-              _cache[49] || (_cache[49] = _createElementVNode$1("div", null, "暂无分享转存记录", -1))
+              _cache[51] || (_cache[51] = _createElementVNode$1("div", null, "暂无分享转存记录", -1))
             ])) : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 1 }, [
-              _createElementVNode$1("div", _hoisted_66$1, [
+              _createElementVNode$1("div", _hoisted_69$1, [
                 _createVNode$1(_component_VTable, { density: "comfortable" }, {
                   default: _withCtx$1(() => [
-                    _cache[51] || (_cache[51] = _createElementVNode$1("thead", null, [
+                    _cache[53] || (_cache[53] = _createElementVNode$1("thead", null, [
                       _createElementVNode$1("tr", null, [
                         _createElementVNode$1("th", { style: { "width": "120px" } }, "时间"),
                         _createElementVNode$1("th", null, "标题 / 分享码"),
@@ -1431,9 +1504,9 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                         return _openBlock$1(), _createElementBlock$1("tr", {
                           key: rec.id || idx
                         }, [
-                          _createElementVNode$1("td", _hoisted_67$1, _toDisplayString$1(_unref$1(formatTimeShort)(rec.created_at)), 1),
+                          _createElementVNode$1("td", _hoisted_70$1, _toDisplayString$1(_unref$1(formatTimeShort)(rec.created_at)), 1),
                           _createElementVNode$1("td", null, _toDisplayString$1(rec.title || rec.share_title || rec.share_code || rec.share_url || "-"), 1),
-                          _createElementVNode$1("td", _hoisted_68$1, _toDisplayString$1(rec.target_path || "-"), 1),
+                          _createElementVNode$1("td", _hoisted_71$1, _toDisplayString$1(rec.target_path || "-"), 1),
                           _createElementVNode$1("td", null, [
                             _createVNode$1(_component_VChip, {
                               size: "x-small",
@@ -1446,7 +1519,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                               _: 2
                             }, 1032, ["color"])
                           ]),
-                          _createElementVNode$1("td", _hoisted_69$1, [
+                          _createElementVNode$1("td", _hoisted_72$1, [
                             rec.target_path ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
                               key: 0,
                               size: "x-small",
@@ -1455,7 +1528,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                               class: "mr-1",
                               onClick: ($event) => triggerStrmForPath(rec.target_path, rec.storage || shareForm.storage)
                             }, {
-                              default: _withCtx$1(() => [..._cache[50] || (_cache[50] = [
+                              default: _withCtx$1(() => [..._cache[52] || (_cache[52] = [
                                 _createTextVNode$1(" 出 STRM ", -1)
                               ])]),
                               _: 1
@@ -1477,15 +1550,15 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   _: 1
                 })
               ]),
-              _createElementVNode$1("div", _hoisted_70$1, [
-                _createElementVNode$1("div", _hoisted_71$1, [
+              _createElementVNode$1("div", _hoisted_73$1, [
+                _createElementVNode$1("div", _hoisted_74$1, [
                   (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(shareRecords.value, (rec, idx) => {
                     return _openBlock$1(), _createElementBlock$1("div", {
                       key: rec.id || idx,
                       class: "mv-list-row"
                     }, [
-                      _createElementVNode$1("div", _hoisted_72$1, [
-                        _createElementVNode$1("span", _hoisted_73$1, _toDisplayString$1(rec.title || rec.share_title || rec.share_code || rec.share_url), 1),
+                      _createElementVNode$1("div", _hoisted_75$1, [
+                        _createElementVNode$1("span", _hoisted_76$1, _toDisplayString$1(rec.title || rec.share_title || rec.share_code || rec.share_url), 1),
                         _createVNode$1(_component_VChip, {
                           size: "x-small",
                           variant: "tonal",
@@ -1498,10 +1571,10 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                           _: 2
                         }, 1032, ["color"])
                       ]),
-                      _createElementVNode$1("div", _hoisted_74$1, _toDisplayString$1(rec.target_path || "-"), 1),
-                      _createElementVNode$1("div", _hoisted_75$1, [
-                        _createElementVNode$1("span", _hoisted_76$1, _toDisplayString$1(_unref$1(formatTimeShort)(rec.created_at)), 1),
-                        _createElementVNode$1("div", _hoisted_77$1, [
+                      _createElementVNode$1("div", _hoisted_77$1, _toDisplayString$1(rec.target_path || "-"), 1),
+                      _createElementVNode$1("div", _hoisted_78$1, [
+                        _createElementVNode$1("span", _hoisted_79$1, _toDisplayString$1(_unref$1(formatTimeShort)(rec.created_at)), 1),
+                        _createElementVNode$1("div", _hoisted_80$1, [
                           rec.target_path ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
                             key: 0,
                             size: "x-small",
@@ -1509,7 +1582,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                             color: "primary",
                             onClick: ($event) => triggerStrmForPath(rec.target_path, rec.storage || shareForm.storage)
                           }, {
-                            default: _withCtx$1(() => [..._cache[52] || (_cache[52] = [
+                            default: _withCtx$1(() => [..._cache[54] || (_cache[54] = [
                               _createTextVNode$1(" 出 STRM ", -1)
                             ])]),
                             _: 1
@@ -1539,14 +1612,14 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           default: _withCtx$1(() => [
             _createVNode$1(_component_VCard, { class: "mv-dialog" }, {
               default: _withCtx$1(() => [
-                _createElementVNode$1("div", _hoisted_78$1, [
-                  _createElementVNode$1("div", _hoisted_79$1, [
+                _createElementVNode$1("div", _hoisted_81$1, [
+                  _createElementVNode$1("div", _hoisted_82$1, [
                     _createVNode$1(_component_VIcon, {
                       icon: "mdi-delete-outline",
                       size: "18",
                       color: "error"
                     }),
-                    _cache[53] || (_cache[53] = _createElementVNode$1("span", { class: "font-weight-semibold" }, "删除离线任务", -1))
+                    _cache[55] || (_cache[55] = _createElementVNode$1("span", { class: "font-weight-semibold" }, "删除离线任务", -1))
                   ]),
                   _createVNode$1(_component_VBtn, {
                     icon: "mdi-close",
@@ -1557,10 +1630,10 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 ]),
                 _createVNode$1(_component_VCardText, { class: "pa-4" }, {
                   default: _withCtx$1(() => [
-                    _createElementVNode$1("div", _hoisted_80$1, [
-                      _cache[54] || (_cache[54] = _createTextVNode$1(" 确定删除离线任务 ", -1)),
+                    _createElementVNode$1("div", _hoisted_83$1, [
+                      _cache[56] || (_cache[56] = _createTextVNode$1(" 确定删除离线任务 ", -1)),
                       _createElementVNode$1("strong", null, _toDisplayString$1(deleteDialog.task?.name || deleteDialog.task?.info_hash), 1),
-                      _cache[55] || (_cache[55] = _createTextVNode$1(" 吗？ ", -1))
+                      _cache[57] || (_cache[57] = _createTextVNode$1(" 吗？ ", -1))
                     ]),
                     !isPan123.value ? (_openBlock$1(), _createBlock$1(_component_VSwitch, {
                       key: 0,
@@ -1571,13 +1644,13 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       density: "compact",
                       "hide-details": ""
                     }, null, 8, ["modelValue"])) : _createCommentVNode$1("", true),
-                    _createElementVNode$1("div", _hoisted_81$1, [
+                    _createElementVNode$1("div", _hoisted_84$1, [
                       _createVNode$1(_component_VBtn, {
                         size: "small",
                         variant: "text",
                         onClick: _cache[21] || (_cache[21] = ($event) => deleteDialog.open = false)
                       }, {
-                        default: _withCtx$1(() => [..._cache[56] || (_cache[56] = [
+                        default: _withCtx$1(() => [..._cache[58] || (_cache[58] = [
                           _createTextVNode$1("取消", -1)
                         ])]),
                         _: 1
@@ -1589,7 +1662,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                         loading: deleteDialog.loading,
                         onClick: confirmDeleteTask
                       }, {
-                        default: _withCtx$1(() => [..._cache[57] || (_cache[57] = [
+                        default: _withCtx$1(() => [..._cache[59] || (_cache[59] = [
                           _createTextVNode$1(" 确认删除 ", -1)
                         ])]),
                         _: 1
@@ -1612,14 +1685,14 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           default: _withCtx$1(() => [
             _createVNode$1(_component_VCard, { class: "mv-dialog" }, {
               default: _withCtx$1(() => [
-                _createElementVNode$1("div", _hoisted_82$1, [
-                  _createElementVNode$1("div", _hoisted_83$1, [
+                _createElementVNode$1("div", _hoisted_85$1, [
+                  _createElementVNode$1("div", _hoisted_86$1, [
                     _createVNode$1(_component_VIcon, {
                       icon: "mdi-delete-sweep-outline",
                       size: "18",
                       color: "warning"
                     }),
-                    _cache[58] || (_cache[58] = _createElementVNode$1("span", { class: "font-weight-semibold" }, "批量清理离线任务", -1))
+                    _cache[60] || (_cache[60] = _createElementVNode$1("span", { class: "font-weight-semibold" }, "批量清理离线任务", -1))
                   ]),
                   _createVNode$1(_component_VBtn, {
                     icon: "mdi-close",
@@ -1641,14 +1714,14 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                       density: "compact",
                       "hide-details": ""
                     }, null, 8, ["modelValue", "items"]),
-                    clearDialog.flag === 4 || clearDialog.flag === 5 ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_84$1, " 注意：该选项会同步删除对应已下载的源文件，请谨慎确认。 ")) : _createCommentVNode$1("", true),
-                    _createElementVNode$1("div", _hoisted_85$1, [
+                    clearDialog.flag === 4 || clearDialog.flag === 5 ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_87$1, " 注意：该选项会同步删除对应已下载的源文件，请谨慎确认。 ")) : _createCommentVNode$1("", true),
+                    _createElementVNode$1("div", _hoisted_88$1, [
                       _createVNode$1(_component_VBtn, {
                         size: "small",
                         variant: "text",
                         onClick: _cache[25] || (_cache[25] = ($event) => clearDialog.open = false)
                       }, {
-                        default: _withCtx$1(() => [..._cache[59] || (_cache[59] = [
+                        default: _withCtx$1(() => [..._cache[61] || (_cache[61] = [
                           _createTextVNode$1("取消", -1)
                         ])]),
                         _: 1
@@ -1660,7 +1733,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                         loading: clearDialog.loading,
                         onClick: confirmClearTasks
                       }, {
-                        default: _withCtx$1(() => [..._cache[60] || (_cache[60] = [
+                        default: _withCtx$1(() => [..._cache[62] || (_cache[62] = [
                           _createTextVNode$1(" 执行清理 ", -1)
                         ])]),
                         _: 1
@@ -1680,7 +1753,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   }
 });
 
-const CloudInboxPanel = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-87c88103"]]);
+const CloudInboxPanel = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-ce240f28"]]);
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
