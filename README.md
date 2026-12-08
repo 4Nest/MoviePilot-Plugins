@@ -16,7 +16,7 @@
 |------|------|------|
 | [Emby 用户管理](plugins.v2/embyusermanager) | v1.3.0 | 管理 Emby 媒体服务器账号增删改查、登录准入黑白名单及普通用户订阅审批（含 Telegram 审批卡片交互） |
 | [保种删种管家](plugins.v2/seedcleaner) | v1.1.4 | 多维条件与正则清理规则、模拟干跑预览、磁盘低水位应急保盘，支持 qBittorrent 与 Transmission |
-| [Muvyo 联动管家](plugins.v2/mediavaultbridge) | v1.7.0 | 联动 Muvyo：115/BT 离线下载与分享转存（支持消息自动投递、完成后 NEO 115 云端识别整理与精准 STRM）、整理历史 `[STRM]`/`[云盘]` 路径展示、115 上传队列与 CloudGuard 护盾 |
+| [Muvyo 联动管家](plugins.v2/mediavaultbridge) | v1.8.0 | 联动 Muvyo：115/BT 离线下载与分享转存（支持消息自动投递、完成后 NEO 115 云端识别整理与精准 STRM）、整理历史 `[STRM]`/`[云盘]` 路径展示、115 上传队列与 CloudGuard 护盾 |
 
 ## 目录结构
 

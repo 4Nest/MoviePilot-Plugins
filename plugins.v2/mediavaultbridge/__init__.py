@@ -131,7 +131,7 @@ class MediaVaultBridge(_PluginBase):
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.7.0"
+    plugin_version = "1.8.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -146,6 +146,7 @@ class MediaVaultBridge(_PluginBase):
         self._config: Dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self._retry_lock = threading.Lock()
         self._offline_watch_lock = threading.Lock()
+        self._fastcheck_timer: Optional[threading.Timer] = None
         self._mv_monitor_config_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
         self._mv_rules_cache: Tuple[float, List[PathMappingRule]] = (0.0, [])
         self._strm_lookup_cache: Dict[str, Tuple[float, Optional[Dict[str, str]]]] = {}
@@ -365,7 +366,7 @@ class MediaVaultBridge(_PluginBase):
                 {
                     "id": "mediavault_offline_watch",
                     "name": "Muvyo 离线任务完成追踪与联动",
-                    "trigger": CronTrigger.from_crontab("*/3 * * * *"),
+                    "trigger": CronTrigger.from_crontab("*/1 * * * *"),
                     "func": self.run_offline_watch_cycle,
                     "kwargs": {"source": "schedule"},
                 }
@@ -381,7 +382,13 @@ class MediaVaultBridge(_PluginBase):
         return []
 
     def stop_service(self) -> None:
-        """插件停止时清理运行态缓存。"""
+        """插件停止时清理运行态缓存与延迟快检定时器。"""
+        if self._fastcheck_timer is not None:
+            try:
+                self._fastcheck_timer.cancel()
+            except Exception:
+                pass
+            self._fastcheck_timer = None
         self._mv_monitor_config_cache = (0.0, {})
         self._mv_rules_cache = (0.0, [])
 
@@ -462,6 +469,61 @@ class MediaVaultBridge(_PluginBase):
                 "hashes": hashes,
             },
         )
+
+    def _get_offline_transfer_records(self) -> Dict[str, Dict[str, Any]]:
+        """读取离线任务 NEO 整理结果状态表（供前端列表清晰展示已入库 / 识别失败状态）。"""
+        data = self.get_data("offline_transfer_records")
+        return data if isinstance(data, dict) else {}
+
+    def _save_offline_transfer_record(
+        self,
+        info_hash: str,
+        status: str,
+        message: str = "",
+        target_path: str = "",
+        title: str = "",
+    ) -> None:
+        """写入单条离线任务的整理结果状态并裁剪上限。"""
+        ih = str(info_hash or "").strip().lower()
+        if not ih:
+            return
+        records = self._get_offline_transfer_records()
+        records[ih] = {
+            "status": status,
+            "message": str(message or "")[:240],
+            "target_path": str(target_path or "")[:240],
+            "title": str(title or "")[:120],
+            "time": _now_str(),
+            "ts": time.time(),
+        }
+        if len(records) > 300:
+            ordered = sorted(
+                records.items(),
+                key=lambda kv: float((kv[1] or {}).get("ts") or 0.0),
+                reverse=True,
+            )
+            records = dict(ordered[:300])
+        self.save_data("offline_transfer_records", records)
+
+    def _schedule_fast_offline_watch(self, delay_seconds: float = 12.0) -> None:
+        """离线提交后预约一次轻量延迟快检，使秒离线任务 12 秒内即刻触发整理入库。"""
+        if self._fastcheck_timer is not None:
+            try:
+                self._fastcheck_timer.cancel()
+            except Exception:
+                pass
+            self._fastcheck_timer = None
+
+        def _run() -> None:
+            try:
+                self.run_offline_watch_cycle(source="fastcheck")
+            except Exception as err:
+                logger.debug(f"[MediaVaultBridge] 提交后快检异常: {err}")
+
+        timer = threading.Timer(max(1.0, float(delay_seconds)), _run)
+        timer.daemon = True
+        self._fastcheck_timer = timer
+        timer.start()
 
     @staticmethod
     def _get_storage_chain() -> Any:
@@ -622,12 +684,16 @@ class MediaVaultBridge(_PluginBase):
         storage: str,
         mapping_rules: List[PathMappingRule],
         custom_words: List[str],
-        media_cache: Dict[Tuple[str, str, Optional[int]], Any],
+        media_cache: Dict[Tuple[Any, ...], Any],
         ep_cache: Dict[Tuple[Any, int], Any],
+        override_tmdbid: Optional[int] = None,
+        override_mtype: str = "",
+        override_season: Optional[int] = None,
     ) -> Tuple[Optional[str], Optional[Any], Optional[Any], str]:
         """
         使用 MoviePilot NEO 识别与重命名引擎计算单个 115 云盘文件的最终落盘路径。
 
+        支持传入 ``override_tmdbid`` / ``override_mtype`` / ``override_season`` 手动锁定作品兜底整理。
         返回 ``(dest_cloud_path, meta, mediainfo, err_reason)``。
         """
         from app.chain.media import MediaChain
@@ -640,21 +706,54 @@ class MediaVaultBridge(_PluginBase):
 
         src_path_obj = Path(cloud_path)
         meta = MetaInfoPath(src_path_obj, custom_words=custom_words or None)
-        if not meta or not meta.name:
+        if not meta or (not meta.name and not override_tmdbid):
             return None, meta, None, "文件名无法解析媒体元数据"
 
-        cache_key = (
-            str(meta.name or "").strip().lower(),
-            str(meta.year or "").strip(),
-            meta.begin_season,
-        )
-        if cache_key in media_cache:
-            mediainfo = media_cache[cache_key]
+        if override_season is not None:
+            try:
+                meta.begin_season = int(override_season)
+            except (TypeError, ValueError):
+                pass
+
+        mediainfo = None
+        if override_tmdbid:
+            norm_mtype = str(override_mtype or "").strip().lower()
+            if norm_mtype in ("电影", "movie"):
+                try_types = [MediaType.MOVIE]
+            elif norm_mtype in ("电视剧", "tv", "剧集", "动漫"):
+                try_types = [MediaType.TV]
+            else:
+                try_types = [MediaType.TV, MediaType.MOVIE]
+            cache_key: Tuple[Any, ...] = ("tmdb", int(override_tmdbid), norm_mtype)
+            if cache_key in media_cache:
+                mediainfo = media_cache[cache_key]
+            else:
+                mc = MediaChain()
+                for mt in try_types:
+                    try:
+                        mediainfo = mc.recognize_media(mtype=mt, tmdbid=int(override_tmdbid))
+                    except Exception:
+                        mediainfo = None
+                    if mediainfo:
+                        break
+                media_cache[cache_key] = mediainfo
+            if not mediainfo:
+                return None, meta, None, f"未查询到 TMDB #{override_tmdbid} 媒体信息"
+            if mediainfo.type == MediaType.TV and meta.begin_season is None:
+                meta.begin_season = 1
         else:
-            mediainfo = MediaChain().recognize_by_meta(meta)
-            media_cache[cache_key] = mediainfo
-        if not mediainfo:
-            return None, meta, None, f"未识别到媒体信息（{meta.name}）"
+            cache_key = (
+                str(meta.name or "").strip().lower(),
+                str(meta.year or "").strip(),
+                meta.begin_season,
+            )
+            if cache_key in media_cache:
+                mediainfo = media_cache[cache_key]
+            else:
+                mediainfo = MediaChain().recognize_by_meta(meta)
+                media_cache[cache_key] = mediainfo
+            if not mediainfo:
+                return None, meta, None, f"未识别到媒体信息（{meta.name}）"
 
         # 判定是否走 MP 自动目录规则映射：
         # 目标留空，或显式目标正好等于某映射规则的云盘根目录（如 /media）时，自动复用 MP 的 Movie/Series/Anime 分类目录。
@@ -790,6 +889,11 @@ class MediaVaultBridge(_PluginBase):
         client: MediaVaultClient,
         target_path_override: str = "",
         source_label: str = "离线完成",
+        override_tmdbid: Optional[int] = None,
+        override_mtype: str = "",
+        override_season: Optional[int] = None,
+        shared_caches: Optional[Dict[str, Dict[Any, Any]]] = None,
+        defer_strm: bool = False,
     ) -> Dict[str, Any]:
         """
         免 MP 登录 115 的纯云端整理闭环：
@@ -886,10 +990,11 @@ class MediaVaultBridge(_PluginBase):
         cleanup_empty = bool(od.get("neo_transfer_cleanup_empty_dir", True))
         mapping_rules = self._effective_mapping_rules(allow_remote=True)
 
-        cid_cache: Dict[str, str] = {}
-        existing_names_cache: Dict[str, set] = {}
-        media_cache: Dict[Tuple[str, str, Optional[int]], Any] = {}
-        ep_cache: Dict[Tuple[Any, int], Any] = {}
+        caches = shared_caches if isinstance(shared_caches, dict) else {}
+        cid_cache: Dict[str, str] = caches.setdefault("cid", {})
+        existing_names_cache: Dict[str, set] = caches.setdefault("existing", {})
+        media_cache: Dict[Tuple[Any, ...], Any] = caches.setdefault("media", {})
+        ep_cache: Dict[Tuple[Any, int], Any] = caches.setdefault("ep", {})
 
         def _get_existing_names(dir_path: str) -> set:
             if dir_path not in existing_names_cache:
@@ -974,6 +1079,9 @@ class MediaVaultBridge(_PluginBase):
                         custom_words=custom_words,
                         media_cache=media_cache,
                         ep_cache=ep_cache,
+                        override_tmdbid=override_tmdbid,
+                        override_mtype=override_mtype,
+                        override_season=override_season,
                     )
                 except Exception as err:
                     failed_msgs.append(f"{v_name}: 识别/模板异常({err})")
@@ -1101,10 +1209,10 @@ class MediaVaultBridge(_PluginBase):
             except Exception as err:
                 logger.debug(f"[MediaVaultBridge] 清理空 115 离线目录失败 ({root_path}): {err}")
 
-        # 整理落盘后精准触发单作品目录 STRM 生成（若目标命中 MV move 中转规则会自动跳过交由监控）
+        # 整理落盘后精准触发单作品目录 STRM 生成（批量模式由调用方合并去重后统一触发）
         strm_notes: List[str] = []
         strm_generated_dirs = set()
-        if moved_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
+        if not defer_strm and moved_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
             for d_dir in dest_dirs:
                 done_actions = self._trigger_cloud_dir_post_actions(
                     client=client,
@@ -1122,9 +1230,16 @@ class MediaVaultBridge(_PluginBase):
                 if m_it.get("dest_dir") in strm_generated_dirs:
                     m_it["strm_generated"] = True
 
+        task_hash = str(task.get("info_hash") or "").strip().lower()
         if moved_count == 0 and skipped_count == 0:
             err_summary = "；".join(failed_msgs[:3]) or "未成功整理任何视频文件"
             self._append_log("offline_download", "warning", f"{source_label}NEO 云端整理未成功", err_summary)
+            if task_hash:
+                self._save_offline_transfer_record(
+                    info_hash=task_hash,
+                    status="failed",
+                    message=err_summary,
+                )
             return {
                 "status": "error",
                 "message": err_summary,
@@ -1134,6 +1249,14 @@ class MediaVaultBridge(_PluginBase):
             }
 
         target_display = dest_dirs[0] if len(dest_dirs) == 1 else (explicit_target or "/media")
+        if task_hash:
+            self._save_offline_transfer_record(
+                info_hash=task_hash,
+                status="ok",
+                message=f"已入库至 {target_display}",
+                target_path=target_display,
+                title=media_items[0]["title"] if media_items else "",
+            )
         parts = [f"视频 {moved_count} 个"]
         if sub_moved_count:
             parts.append(f"字幕 {sub_moved_count} 个")
@@ -1266,8 +1389,13 @@ class MediaVaultBridge(_PluginBase):
         client: MediaVaultClient,
         target_path_override: str = "",
         source_label: str = "离线完成",
+        override_tmdbid: Optional[int] = None,
+        override_mtype: str = "",
+        override_season: Optional[int] = None,
+        shared_caches: Optional[Dict[str, Dict[Any, Any]]] = None,
+        defer_strm: bool = False,
     ) -> Dict[str, Any]:
-        """调用 NEO 识别重命名并对单条已完成离线任务执行 115→115 云端整理（默认经 MediaVault 代理免 MP 重复登录 115）。"""
+        """调用 NEO 识别重命名并对单条已完成离线任务执行 115→115 云端整理（默认经 Muvyo 代理免 MP 重复登录 115）。"""
         od = self._config.get("offline_download") or {}
         engine_mode = str(od.get("neo_transfer_engine") or "auto").strip().lower()
         if engine_mode != "neo_storage":
@@ -1276,6 +1404,11 @@ class MediaVaultBridge(_PluginBase):
                 client=client,
                 target_path_override=target_path_override,
                 source_label=source_label,
+                override_tmdbid=override_tmdbid,
+                override_mtype=override_mtype,
+                override_season=override_season,
+                shared_caches=shared_caches,
+                defer_strm=defer_strm,
             )
 
         neo_storage = str(od.get("neo_transfer_storage") or "u115").strip() or "u115"
@@ -1536,6 +1669,7 @@ class MediaVaultBridge(_PluginBase):
                 tracked_count += 1
             if tracked_count:
                 self._save_offline_tracker(tracker)
+                self._schedule_fast_offline_watch(delay_seconds=12.0)
 
         summary = f"提交 {len(urls)} 条离线下载任务（{target_storage}）"
         detail = f"来源={source}；目录={target_path or '默认离线目录'}；首个链接={urls[0][:120]}"
@@ -1653,8 +1787,13 @@ class MediaVaultBridge(_PluginBase):
             post_notes: List[str] = []
             notice_extra_notes: List[str] = []
             transferred_media_all: List[Dict[str, Any]] = []
+            deferred_strm_targets: List[Tuple[str, str]] = []
+            deferred_strm_seen = set()
+            shared_caches: Dict[str, Dict[Any, Any]] = {}
+            failed_reason_counts: Dict[str, int] = {}
             neo_transferred_count = 0
             deferred_locate_count = 0
+            use_batch_strm = len(completed_all) > 1 and bool(od.get("neo_transfer_strm_after", True))
 
             for item in completed_all:
                 ih = str(item.get("info_hash") or "").strip().lower()
@@ -1663,6 +1802,8 @@ class MediaVaultBridge(_PluginBase):
                         task=item,
                         client=client,
                         source_label="离线完成",
+                        shared_caches=shared_caches,
+                        defer_strm=use_batch_strm,
                     )
                     if t_res["status"] == "not_found":
                         retry_cnt = int(item.get("transfer_retry") or 0) + 1
@@ -1684,6 +1825,12 @@ class MediaVaultBridge(_PluginBase):
                         warn_note = f"定位超时({item.get('name') or ih})"
                         post_notes.append(f"NEO{warn_note}")
                         notice_extra_notes.append(warn_note)
+                        if ih:
+                            self._save_offline_transfer_record(
+                                info_hash=ih,
+                                status="failed",
+                                message="未在 115 离线目录定位到文件",
+                            )
                         self._append_log(
                             "offline_download",
                             "warning",
@@ -1698,12 +1845,43 @@ class MediaVaultBridge(_PluginBase):
                             post_notes.append(note)
                         if isinstance(t_res.get("media_items"), list):
                             transferred_media_all.extend(t_res["media_items"])
+                        if use_batch_strm:
+                            item_st = str(item.get("storage") or default_storage)
+                            for d_dir in t_res.get("dest_dirs") or []:
+                                pair = (item_st, d_dir)
+                                if d_dir and pair not in deferred_strm_seen:
+                                    deferred_strm_seen.add(pair)
+                                    deferred_strm_targets.append(pair)
                     elif t_res["status"] == "error":
                         neo_handled_hashes.add(ih)
-                        err_note = f"整理失败({t_res['message'][:40]})"
-                        post_notes.append(f"NEO{err_note}")
-                        notice_extra_notes.append(err_note)
+                        raw_err = str(t_res.get("message") or "整理失败").strip()
+                        # 去掉前置文件名，保留核心原因便于同作品多集去重汇总
+                        short_reason = raw_err.split(": ", 1)[1] if ": " in raw_err else raw_err
+                        failed_reason_counts[short_reason] = failed_reason_counts.get(short_reason, 0) + 1
                 final_completed.append(item)
+
+            if use_batch_strm and deferred_strm_targets:
+                strm_done_dirs = set()
+                for st_slug, d_dir in deferred_strm_targets:
+                    done_actions = self._trigger_cloud_dir_post_actions(
+                        client=client,
+                        cloud_dir=d_dir,
+                        storage=st_slug,
+                        trigger_strm=True,
+                        trigger_scrape=False,
+                        source_label="云端整理",
+                    )
+                    if done_actions:
+                        strm_done_dirs.add(d_dir)
+                if strm_done_dirs:
+                    for m_it in transferred_media_all:
+                        if m_it.get("dest_dir") in strm_done_dirs:
+                            m_it["strm_generated"] = True
+
+            for reason_text, cnt in failed_reason_counts.items():
+                summary_reason = f"{cnt} 项{reason_text}" if cnt > 1 else reason_text
+                post_notes.append(f"NEO整理失败({summary_reason[:48]})")
+                notice_extra_notes.append(f"{summary_reason}（可在插件「离线与转存」指定 TMDB ID 重试）")
 
             self._save_offline_tracker(next_tracker)
             if ext_dirty:
@@ -3005,7 +3183,18 @@ class MediaVaultBridge(_PluginBase):
         tasks_list = (
             tasks_data.get("tasks") if isinstance(tasks_data, dict) and isinstance(tasks_data.get("tasks"), list) else []
         )
-        summary = summarize_offline_tasks(tasks_list)
+        transfer_records = self._get_offline_transfer_records()
+        enriched_tasks: List[Dict[str, Any]] = []
+        for t in tasks_list:
+            if not isinstance(t, dict):
+                continue
+            ih = str(t.get("info_hash") or "").strip().lower()
+            rec = transfer_records.get(ih) if ih else None
+            enriched_tasks.append({**t, "neo_transfer": rec} if rec else t)
+        summary = summarize_offline_tasks(enriched_tasks)
+        summary["transfer_failed"] = sum(
+            1 for t in enriched_tasks if isinstance(t.get("neo_transfer"), dict) and t["neo_transfer"].get("status") == "failed"
+        )
         return schemas.Response(
             success=True,
             data={
@@ -3025,7 +3214,7 @@ class MediaVaultBridge(_PluginBase):
                     else []
                 ),
                 "quota": quota_data if isinstance(quota_data, dict) else {},
-                "tasks": tasks_list,
+                "tasks": enriched_tasks,
                 "total": int(tasks_data.get("total") or summary["total"]) if isinstance(tasks_data, dict) else summary["total"],
                 "page": int(tasks_data.get("page") or page) if isinstance(tasks_data, dict) else page,
                 "page_count": int(tasks_data.get("page_count") or 1) if isinstance(tasks_data, dict) else 1,
@@ -3137,10 +3326,122 @@ class MediaVaultBridge(_PluginBase):
         payload: Dict[str, Any] = Body(default_factory=dict),
         _: User = Depends(get_current_admin),
     ) -> schemas.Response:
-        """手动触发单条已完成离线任务的 NEO 115 云端识别重命名并移入中转目录。"""
+        """手动触发单条或批量已完成离线任务的 NEO 115 云端识别整理（支持手动指定 TMDB ID / 类型 / 季数）。"""
         client = self._build_client()
         if not client.is_configured():
             return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
+
+        raw_tmdbid = payload.get("tmdbid")
+        override_tmdbid: Optional[int] = None
+        if raw_tmdbid not in (None, ""):
+            try:
+                override_tmdbid = int(str(raw_tmdbid).strip())
+            except (TypeError, ValueError):
+                return schemas.Response(success=False, message="TMDB ID 必须为数字")
+        override_mtype = str(payload.get("mtype") or "").strip()
+        raw_season = payload.get("season")
+        override_season: Optional[int] = None
+        if raw_season not in (None, ""):
+            try:
+                override_season = int(str(raw_season).strip())
+            except (TypeError, ValueError):
+                return schemas.Response(success=False, message="季数必须为整数")
+        target_override = str(payload.get("target_path") or "").strip()
+        default_storage = self._resolve_offline_storage(str(payload.get("storage") or ""))
+        default_wp_path = str(payload.get("wp_path") or "").strip()
+
+        raw_tasks = payload.get("tasks")
+        if isinstance(raw_tasks, list) and raw_tasks:
+            od = self._config.get("offline_download") or {}
+            shared_caches: Dict[str, Dict[Any, Any]] = {}
+            ok_count = 0
+            fail_count = 0
+            media_all: List[Dict[str, Any]] = []
+            dest_dirs_seen = set()
+            dest_dirs_ordered: List[Tuple[str, str]] = []
+            results: List[Dict[str, Any]] = []
+            for raw_item in raw_tasks:
+                if not isinstance(raw_item, dict):
+                    continue
+                ih = str(raw_item.get("info_hash") or "").strip().lower()
+                nm = str(raw_item.get("name") or "").strip()
+                dp = str(raw_item.get("del_path") or "").strip()
+                if not ih and not nm and not dp:
+                    continue
+                st_slug = self._resolve_offline_storage(str(raw_item.get("storage") or default_storage))
+                task_item: Dict[str, Any] = {
+                    "info_hash": ih,
+                    "name": nm or ih,
+                    "file_id": str(raw_item.get("file_id") or "").strip(),
+                    "pick_code": str(raw_item.get("pick_code") or "").strip(),
+                    "del_path": dp,
+                    "wp_path": str(raw_item.get("wp_path") or default_wp_path).strip(),
+                    "storage": st_slug,
+                }
+                r = self._trigger_neo_cloud_transfer_for_task(
+                    task=task_item,
+                    client=client,
+                    target_path_override=target_override,
+                    source_label="手动批量",
+                    override_tmdbid=override_tmdbid,
+                    override_mtype=override_mtype,
+                    override_season=override_season,
+                    shared_caches=shared_caches,
+                    defer_strm=True,
+                )
+                results.append(r)
+                if r.get("status") == "ok":
+                    ok_count += 1
+                    if isinstance(r.get("media_items"), list):
+                        media_all.extend(r["media_items"])
+                    for d_dir in r.get("dest_dirs") or []:
+                        pair = (st_slug, d_dir)
+                        if d_dir and pair not in dest_dirs_seen:
+                            dest_dirs_seen.add(pair)
+                            dest_dirs_ordered.append(pair)
+                else:
+                    fail_count += 1
+
+            strm_done_dirs = set()
+            if ok_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
+                for st_slug, d_dir in dest_dirs_ordered:
+                    done = self._trigger_cloud_dir_post_actions(
+                        client=client,
+                        cloud_dir=d_dir,
+                        storage=st_slug,
+                        trigger_strm=True,
+                        trigger_scrape=False,
+                        source_label="手动批量整理",
+                    )
+                    if done:
+                        strm_done_dirs.add(d_dir)
+                if strm_done_dirs:
+                    for m_it in media_all:
+                        if m_it.get("dest_dir") in strm_done_dirs:
+                            m_it["strm_generated"] = True
+
+            if ok_count > 0 and bool(payload.get("notify", True)) and bool(od.get("notify_on_complete", True)):
+                notice = format_offline_complete_notice(
+                    completed_tasks=[],
+                    transferred_media=media_all,
+                    extra_notes=[f"{fail_count} 项失败"] if fail_count else None,
+                )
+                self._send_notice(notice["title"], notice["text"], image=notice.get("image"))
+
+            msg = f"批量整理完成：成功 {ok_count} 项" + (f"，失败 {fail_count} 项" if fail_count else "")
+            if strm_done_dirs:
+                msg += "，已生成 STRM"
+            return schemas.Response(
+                success=ok_count > 0,
+                message=msg,
+                data={
+                    "ok_count": ok_count,
+                    "fail_count": fail_count,
+                    "dest_dirs": [d for _, d in dest_dirs_ordered],
+                    "results": results,
+                },
+            )
+
         info_hash = str(payload.get("info_hash") or "").strip().lower()
         name = str(payload.get("name") or "").strip()
         del_path = str(payload.get("del_path") or "").strip()
@@ -3153,15 +3454,17 @@ class MediaVaultBridge(_PluginBase):
             "file_id": str(payload.get("file_id") or "").strip(),
             "pick_code": str(payload.get("pick_code") or "").strip(),
             "del_path": del_path,
-            "wp_path": str(payload.get("wp_path") or "").strip(),
-            "storage": self._resolve_offline_storage(str(payload.get("storage") or "")),
+            "wp_path": default_wp_path,
+            "storage": default_storage,
         }
-        target_override = str(payload.get("target_path") or "").strip()
         res = self._trigger_neo_cloud_transfer_for_task(
             task=task,
             client=client,
             target_path_override=target_override,
             source_label="手动触发",
+            override_tmdbid=override_tmdbid,
+            override_mtype=override_mtype,
+            override_season=override_season,
         )
         ok = res.get("status") == "ok"
         return schemas.Response(

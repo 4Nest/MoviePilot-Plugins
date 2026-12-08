@@ -1138,3 +1138,104 @@ def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> N
     fail_notice = format_offline_failed_notice([{"name": "Demo.mkv", "status_text": "超时"}])
     assert fail_notice["title"] == "Muvyo 离线下载失败"
     assert "Demo.mkv" in fail_notice["text"]
+
+
+def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() -> None:
+    """批量指定 TMDB ID 整理多集时应透传 override_tmdbid、仅触发 1 次目标目录 STRM 并落盘整理状态。"""
+    plugin = MediaVaultBridge()
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "mv_url": "http://192.168.2.110:7811",
+            "mv_api_key": "test-key",
+            "notify": True,
+            "path_mappings": [
+                {
+                    "mp_prefix": "/media/link",
+                    "mv_cloud_prefix": "/media",
+                    "mv_strm_prefix": "/media/strm",
+                    "storage": "115-default",
+                    "enabled": True,
+                }
+            ],
+            "offline_download": {
+                "enabled": True,
+                "default_target_path": "/BT",
+                "trigger_neo_transfer": True,
+                "neo_transfer_engine": "auto",
+                "neo_transfer_target_path": "/media",
+                "neo_transfer_type": "move",
+                "neo_transfer_cleanup_empty_dir": True,
+                "neo_transfer_strm_after": True,
+                "notify_on_complete": True,
+            },
+        }
+    )
+
+    fake_client = MagicMock()
+    fake_client.is_configured.return_value = True
+    fake_client.monitor_config.return_value = {"rules": []}
+    fake_client.ensure_cloud_dir.return_value = "cid_s01"
+    fake_client.strm_generate_status.return_value = {"running": False}
+
+    def _fake_browse(path: str = "/", storage: str = "115-default", limit: int = 200):
+        if path == "/BT":
+            return {
+                "data": [
+                    {"file_id": "d1", "name": "[Yuuki] Saikyou Soubi - 01.mkv", "path": "/BT/[Yuuki] Saikyou Soubi - 01.mkv", "is_dir": False, "size": 500_000_000},
+                    {"file_id": "d2", "name": "[Yuuki] Saikyou Soubi - 02.mkv", "path": "/BT/[Yuuki] Saikyou Soubi - 02.mkv", "is_dir": False, "size": 520_000_000},
+                ]
+            }
+        return {"data": []}
+
+    fake_client.browse_cloud.side_effect = _fake_browse
+    plugin._build_client = MagicMock(return_value=fake_client)
+    plugin._record_mv_cloud_transfer_history = MagicMock()
+    plugin._send_notice = MagicMock()
+
+    seen_tmdbid = []
+
+    def _fake_plan(cloud_path, explicit_target_dir, storage, mapping_rules, custom_words, media_cache, ep_cache, override_tmdbid=None, override_mtype="", override_season=None):
+        seen_tmdbid.append((override_tmdbid, override_mtype, override_season))
+        ep = 1 if "01" in cloud_path else 2
+        return (
+            f"/media/Anime/日番/测试番剧 (2026) {{tmdb-283692}}/Season 01/测试番剧 - S01E{ep:02d}.mkv",
+            SimpleNamespace(name="测试番剧", begin_season=1, begin_episode=ep),
+            SimpleNamespace(title="测试番剧", year="2026", type=SimpleNamespace(value="电视剧"), category="日番", backdrop_path="https://example.com/bg.jpg"),
+            "",
+        )
+
+    plugin._plan_mv_cloud_file_dest = _fake_plan
+    res = plugin.api_offline_transfer(
+        payload={
+            "tmdbid": 283692,
+            "mtype": "电视剧",
+            "season": 1,
+            "wp_path": "/BT",
+            "storage": "115-default",
+            "tasks": [
+                {"info_hash": "hash_ep1", "name": "[Yuuki] Saikyou Soubi - 01.mkv", "file_id": "d1"},
+                {"info_hash": "hash_ep2", "name": "[Yuuki] Saikyou Soubi - 02.mkv", "file_id": "d2"},
+            ],
+        }
+    )
+    assert res.success is True
+    assert res.data["ok_count"] == 2
+    assert seen_tmdbid == [(283692, "电视剧", 1), (283692, "电视剧", 1)]
+    # 同一个目标目录只触发 1 次精准 STRM 生成
+    fake_client.strm_generate.assert_called_once_with(
+        source_dir="/media/Anime/日番/测试番剧 (2026) {tmdb-283692}/Season 01",
+        target_dir="/media/strm/Anime/日番/测试番剧 (2026) {tmdb-283692}/Season 01",
+        cloud="115-default",
+        overwrite=False,
+    )
+    # 整理状态已落盘
+    recs = plugin._get_offline_transfer_records()
+    assert recs["hash_ep1"]["status"] == "ok"
+    assert recs["hash_ep2"]["status"] == "ok"
+    # 合并发 1 条带海报双栏通知
+    plugin._send_notice.assert_called_once()
+    call_args = plugin._send_notice.call_args
+    assert "测试番剧 (2026) 离线入库完成" == call_args.args[0]
+    assert "S01E01–E02（共 2 集）" in call_args.args[1]
+    assert call_args.kwargs.get("image") == "https://example.com/bg.jpg"

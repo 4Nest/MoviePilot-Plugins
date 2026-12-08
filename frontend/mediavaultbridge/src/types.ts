@@ -107,6 +107,15 @@ export interface OfflineQuota {
   max_size?: number
 }
 
+export interface OfflineTransferRecord {
+  status: 'ok' | 'failed' | 'skipped' | string
+  message?: string
+  target_path?: string
+  title?: string
+  time?: string
+  ts?: number
+}
+
 export interface OfflineTaskItem {
   info_hash: string
   name?: string
@@ -124,7 +133,9 @@ export interface OfflineTaskItem {
   file_id?: string
   pick_code?: string
   del_path?: string
+  wp_path_id?: string
   available_actions?: string[]
+  neo_transfer?: OfflineTransferRecord | null
 }
 
 export interface OfflineSummary {

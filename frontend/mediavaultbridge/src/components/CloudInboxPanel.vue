@@ -39,7 +39,7 @@ const emit = defineEmits<{
 }>()
 
 type InboxMode = 'offline' | 'share'
-type TaskFilter = 'all' | 'active' | 'finished' | 'failed'
+type TaskFilter = 'all' | 'active' | 'finished' | 'retry' | 'failed'
 
 const subMode = ref<InboxMode>('offline')
 
@@ -80,6 +80,21 @@ const clearDialog = reactive({
   loading: false,
 })
 
+// 手动指定作品（TMDB ID）整理弹窗（支持单条与批量）
+const selectedTaskHashes = ref<string[]>([])
+const batchTransferring = ref(false)
+const manualDialog = reactive({
+  open: false,
+  tasks: [] as OfflineTaskItem[],
+  query: '',
+  searching: false,
+  results: [] as Array<{ title: string; year?: string; tmdb_id: number; type: string }>,
+  tmdbid: '',
+  mtype: '电视剧',
+  season: '',
+  submitting: false,
+})
+
 // ── 分享转存状态 ─────────────────────────────────────────────────────────────
 const shareRecords = ref<any[]>([])
 const shareLoading = ref(false)
@@ -104,7 +119,11 @@ const isPan123 = computed(() => offlineDriveType.value === '123pan' && !isBtRout
 const neoTransferTargetPath = computed(() => String(props.config?.offline_download?.neo_transfer_target_path || '').trim())
 const neoTransferEngine = computed(() => String(props.config?.offline_download?.neo_transfer_engine || 'auto'))
 const neoTransferAutoEnabled = computed(() => Boolean(props.config?.offline_download?.trigger_neo_transfer))
-const neoTransferTargetLabel = computed(() => neoTransferTargetPath.value || '/media (按 MP 分类自动映射)')
+const neoTransferStrmAfter = computed(() => props.config?.offline_download?.neo_transfer_strm_after !== false)
+const neoTransferBadgeText = computed(() => {
+  const target = neoTransferTargetPath.value || '/media'
+  return neoTransferStrmAfter.value ? `自动入库 ${target} + STRM` : `自动入库 ${target}`
+})
 const transferringHash = ref('')
 
 const storageOptions = computed(() => {
@@ -166,26 +185,208 @@ const clearFlagOptions = computed(() => {
   ]
 })
 
+function isTransferFailed(t: OfflineTaskItem): boolean {
+  return t.neo_transfer?.status === 'failed'
+}
+
+function isTransferOk(t: OfflineTaskItem): boolean {
+  return t.neo_transfer?.status === 'ok'
+}
+
 const taskCounts = computed(() => {
   let active = 0
   let finished = 0
+  let retry = 0
   let failed = 0
   for (const t of tasks.value) {
-    if (isTaskFinished(t)) finished += 1
-    else if (isTaskFailed(t)) failed += 1
-    else active += 1
+    if (isTaskFinished(t)) {
+      finished += 1
+      if (isTransferFailed(t)) retry += 1
+    } else if (isTaskFailed(t)) {
+      failed += 1
+    } else {
+      active += 1
+    }
   }
-  return { total: tasks.value.length, active, finished, failed }
+  return { total: tasks.value.length, active, finished, retry, failed }
 })
 
 const filteredTasks = computed(() => {
   if (taskFilter.value === 'all') return tasks.value
   return tasks.value.filter(t => {
     if (taskFilter.value === 'finished') return isTaskFinished(t)
+    if (taskFilter.value === 'retry') return isTaskFinished(t) && isTransferFailed(t)
     if (taskFilter.value === 'failed') return isTaskFailed(t)
     return !isTaskFinished(t) && !isTaskFailed(t)
   })
 })
+
+const selectableFilteredTasks = computed(() => filteredTasks.value.filter(t => isTaskFinished(t)))
+
+const selectedTasksList = computed(() => {
+  const chosen = new Set(selectedTaskHashes.value)
+  return tasks.value.filter(t => chosen.has(t.info_hash) && isTaskFinished(t))
+})
+
+const allSelectableChecked = computed(
+  () =>
+    selectableFilteredTasks.value.length > 0 &&
+    selectableFilteredTasks.value.every(t => selectedTaskHashes.value.includes(t.info_hash)),
+)
+
+function toggleSelectAllFiltered() {
+  if (allSelectableChecked.value) {
+    const rm = new Set(selectableFilteredTasks.value.map(t => t.info_hash))
+    selectedTaskHashes.value = selectedTaskHashes.value.filter(h => !rm.has(h))
+  } else {
+    const next = new Set(selectedTaskHashes.value)
+    for (const t of selectableFilteredTasks.value) next.add(t.info_hash)
+    selectedTaskHashes.value = Array.from(next)
+  }
+}
+
+function toggleSelectTask(hash: string) {
+  if (selectedTaskHashes.value.includes(hash)) {
+    selectedTaskHashes.value = selectedTaskHashes.value.filter(h => h !== hash)
+  } else {
+    selectedTaskHashes.value = [...selectedTaskHashes.value, hash]
+  }
+}
+
+function guessSearchKeyword(taskName?: string): string {
+  const raw = String(taskName || '').trim()
+  if (!raw) return ''
+  // 去掉方括号字幕组/编码标签与扩展名，提取核心片名片段
+  return raw
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s*[-–_]\s*\d{1,3}\b.*$/, '')
+    .replace(/\bS\d{1,2}E\d{1,3}.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function openManualTransfer(targetTasks: OfflineTaskItem[]) {
+  if (!targetTasks.length) return
+  manualDialog.tasks = targetTasks
+  manualDialog.query = guessSearchKeyword(targetTasks[0]?.name)
+  manualDialog.results = []
+  manualDialog.tmdbid = ''
+  manualDialog.mtype = '电视剧'
+  manualDialog.season = ''
+  manualDialog.open = true
+}
+
+async function searchMediaForManual() {
+  const q = manualDialog.query.trim()
+  if (!q || !props.api?.get) return
+  manualDialog.searching = true
+  try {
+    const res: any = await props.api.get('media/search', { params: { title: q, type: 'media' } })
+    const arr = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
+    manualDialog.results = arr
+      .filter((it: any) => it?.tmdb_id)
+      .slice(0, 8)
+      .map((it: any) => ({
+        title: String(it.title || it.original_title || ''),
+        year: String(it.year || ''),
+        tmdb_id: Number(it.tmdb_id),
+        type: String(it.type || '电视剧'),
+      }))
+    if (!manualDialog.results.length) {
+      emit('notify', '未搜到匹配作品，请换完整中文/英文片名或直接填 TMDB ID', 'info')
+    }
+  } catch (err: any) {
+    emit('notify', err?.message || '搜索媒体失败', 'error')
+  } finally {
+    manualDialog.searching = false
+  }
+}
+
+function pickManualCandidate(cand: { title: string; year?: string; tmdb_id: number; type: string }) {
+  manualDialog.tmdbid = String(cand.tmdb_id)
+  manualDialog.mtype = cand.type === '电影' ? '电影' : '电视剧'
+}
+
+function buildTaskTransferPayload(task: OfflineTaskItem) {
+  return {
+    info_hash: task.info_hash,
+    name: task.name || '',
+    file_id: task.file_id || '',
+    pick_code: task.pick_code || '',
+    del_path: task.del_path || '',
+    wp_path: offlineForm.wp_path.trim(),
+    storage: offlineStorage.value,
+  }
+}
+
+async function submitManualTransfer() {
+  if (!props.api?.post || !manualDialog.tasks.length) return
+  const tmdbidStr = manualDialog.tmdbid.trim()
+  if (!tmdbidStr || !/^\d+$/.test(tmdbidStr)) {
+    emit('notify', '请搜索并选择作品，或输入有效的数字 TMDB ID', 'warning')
+    return
+  }
+  manualDialog.submitting = true
+  try {
+    const body: Record<string, any> = {
+      tmdbid: Number(tmdbidStr),
+      mtype: manualDialog.mtype,
+      target_path: neoTransferTargetPath.value,
+      storage: offlineStorage.value,
+      wp_path: offlineForm.wp_path.trim(),
+    }
+    if (manualDialog.season.trim()) {
+      body.season = Number(manualDialog.season.trim())
+    }
+    if (manualDialog.tasks.length > 1) {
+      body.tasks = manualDialog.tasks.map(buildTaskTransferPayload)
+    } else {
+      Object.assign(body, buildTaskTransferPayload(manualDialog.tasks[0]))
+    }
+    const res: any = await props.api.post(`plugin/${props.pluginId}/offline/transfer`, body)
+    if (res?.success) {
+      emit('notify', res.message || '指定作品整理完成', 'success')
+      manualDialog.open = false
+      selectedTaskHashes.value = []
+      await loadOfflineOverview(true)
+      emit('updated')
+    } else {
+      emit('notify', res?.message || '整理失败', 'warning')
+      await loadOfflineOverview(true)
+    }
+  } catch (err: any) {
+    emit('notify', err?.message || '指定作品整理异常', 'error')
+  } finally {
+    manualDialog.submitting = false
+  }
+}
+
+async function triggerBatchTransfer() {
+  if (!props.api?.post || !selectedTasksList.value.length) return
+  batchTransferring.value = true
+  try {
+    const res: any = await props.api.post(`plugin/${props.pluginId}/offline/transfer`, {
+      tasks: selectedTasksList.value.map(buildTaskTransferPayload),
+      target_path: neoTransferTargetPath.value,
+      storage: offlineStorage.value,
+      wp_path: offlineForm.wp_path.trim(),
+    })
+    if (res?.success) {
+      emit('notify', res.message || '批量整理完成', 'success')
+      selectedTaskHashes.value = []
+    } else {
+      emit('notify', res?.message || '批量整理未成功，可尝试「指定作品整理」', 'warning')
+    }
+    await loadOfflineOverview(true)
+    emit('updated')
+  } catch (err: any) {
+    emit('notify', err?.message || '批量整理异常', 'error')
+  } finally {
+    batchTransferring.value = false
+  }
+}
 
 const quotaRemainPercent = computed(() => {
   const total = Number(quota.value?.count || 0)
@@ -386,30 +587,30 @@ function openDeleteTask(task: OfflineTaskItem) {
 async function triggerNeoTransfer(task: OfflineTaskItem) {
   if (!props.api?.post) return
   if (neoTransferEngine.value === 'neo_storage' && !neoTransferTargetPath.value) {
-    emit('notify', 'NEO 原生存储模式需先在插件配置中填写整理输出目录', 'warning')
+    emit('notify', 'NEO 原生存储模式需先在配置中填写目标目录', 'warning')
     return
   }
   const key = task.info_hash || task.name || ''
   transferringHash.value = key
   try {
     const res: any = await props.api.post(`plugin/${props.pluginId}/offline/transfer`, {
-      info_hash: task.info_hash,
-      name: task.name || '',
-      file_id: task.file_id || '',
-      pick_code: task.pick_code || '',
-      del_path: task.del_path || '',
-      wp_path: offlineForm.wp_path.trim(),
-      storage: offlineStorage.value,
+      ...buildTaskTransferPayload(task),
       target_path: neoTransferTargetPath.value,
     })
     if (res?.success) {
-      emit('notify', res.message || `已触发 NEO 云端整理至 ${neoTransferTargetLabel.value}`, 'success')
+      emit('notify', res.message || '整理入库完成', 'success')
+      await loadOfflineOverview(true)
       emit('updated')
     } else {
-      emit('notify', res?.message || 'NEO 云端整理失败', 'warning')
+      const msg = String(res?.message || '整理失败')
+      emit('notify', msg, 'warning')
+      await loadOfflineOverview(true)
+      if (msg.includes('未识别') || msg.includes('无法解析')) {
+        openManualTransfer([task])
+      }
     }
   } catch (err: any) {
-    emit('notify', err?.message || '触发 NEO 云端整理异常', 'error')
+    emit('notify', err?.message || '触发云端整理异常', 'error')
   } finally {
     transferringHash.value = ''
   }
@@ -711,11 +912,11 @@ onBeforeUnmount(() => {
       <!-- L1 卡片 1：提交离线任务 -->
       <div class="mv-card mb-3">
         <div class="inbox-head">
-          <div>
-            <div class="mv-section-title">提交离线下载任务</div>
-            <div class="mv-subtitle">
-              {{ isBtRoute ? '支持磁力链接，由 Muvyo BT 下载后自动上传云盘' : '支持磁力、电驴、HTTP/FTP，可直接粘贴整段资源帖' }}
-            </div>
+          <div class="d-flex align-center flex-wrap ga-2">
+            <div class="mv-section-title">提交离线任务</div>
+            <VChip v-if="neoTransferAutoEnabled" size="x-small" variant="tonal" color="primary">
+              {{ neoTransferBadgeText }}
+            </VChip>
           </div>
           <div class="d-flex align-center ga-2">
             <VSelect
@@ -730,7 +931,7 @@ onBeforeUnmount(() => {
               style="min-width: 150px"
               @update:model-value="handleStorageSwitch"
             />
-            <VChip v-else size="x-small" variant="tonal" color="primary">
+            <VChip v-else size="x-small" variant="tonal">
               {{ storageOptions[0]?.title || offlineStorage }}
             </VChip>
           </div>
@@ -745,30 +946,21 @@ onBeforeUnmount(() => {
           hide-details
           :placeholder="
             isBtRoute
-              ? '粘贴磁力链接，每行一条：magnet:?xt=urn:btih:...'
-              : '粘贴 magnet:? / ed2k:// / http(s):// 链接（每行一条或直接粘贴整段介绍文本）'
+              ? '粘贴磁力链接，每行一条'
+              : '粘贴 magnet / ed2k / http(s) 链接，支持多行或整段文本'
           "
         />
-
-        <div v-if="neoTransferAutoEnabled" class="inbox-detect-bar mt-2">
-          <span class="text-caption text-medium-emphasis d-flex align-center ga-1">
-            <VIcon icon="mdi-folder-move-outline" size="14" color="primary" />
-            自动联动：离线完成 → NEO 115 识别整理至
-            <strong class="text-primary mv-mono">{{ neoTransferTargetLabel }}</strong>
-            → 自动生成 STRM
-          </span>
-        </div>
 
         <!-- 实时识别提示条（无框） -->
         <div v-if="detectedLinks.total > 0 || detectedLinks.shareUrl" class="inbox-detect-bar mt-2">
           <span v-if="detectedLinks.total > 0" class="text-caption text-medium-emphasis mv-tabular">
-            已识别 <strong class="text-primary">{{ detectedLinks.total }}</strong> 条离线链接
+            已识别 <strong class="text-primary">{{ detectedLinks.total }}</strong> 条
             <template v-if="detectedLinks.magnet"> · 磁力 {{ detectedLinks.magnet }}</template>
             <template v-if="detectedLinks.ed2k"> · 电驴 {{ detectedLinks.ed2k }}</template>
             <template v-if="detectedLinks.direct"> · 直链 {{ detectedLinks.direct }}</template>
           </span>
           <div v-if="detectedLinks.shareUrl" class="d-flex align-center ga-2">
-            <span class="text-caption text-warning">检测到 115 分享链接，应使用分享转存</span>
+            <span class="text-caption text-warning">检测到 115 分享链接</span>
             <VBtn size="x-small" variant="tonal" color="warning" @click="switchToShareWithLink">
               转到分享转存
             </VBtn>
@@ -780,8 +972,8 @@ onBeforeUnmount(() => {
           <VCol cols="12" md="7">
             <VTextField
               v-model="offlineForm.wp_path"
-              label="保存到云盘目录（留空使用 Muvyo 默认离线路径）"
-              placeholder="/media/Inbox"
+              label="保存目录"
+              placeholder="/BT（留空用默认路径）"
               variant="outlined"
               density="compact"
               hide-details
@@ -862,7 +1054,7 @@ onBeforeUnmount(() => {
         <div class="mv-table-head">
           <div class="d-flex align-center flex-wrap ga-2">
             <div class="mv-section-title">
-              离线任务列表
+              离线任务
               <span class="text-caption text-medium-emphasis ml-1 mv-tabular">({{ taskTotal }})</span>
             </div>
             <div class="inbox-filter-strip">
@@ -871,12 +1063,13 @@ onBeforeUnmount(() => {
                   { key: 'all', label: `全部 ${taskCounts.total}` },
                   { key: 'active', label: `进行中 ${taskCounts.active}` },
                   { key: 'finished', label: `已完成 ${taskCounts.finished}` },
+                  { key: 'retry', label: `待重试 ${taskCounts.retry}`, warn: taskCounts.retry > 0 },
                   { key: 'failed', label: `失败 ${taskCounts.failed}` },
                 ]"
                 :key="opt.key"
                 type="button"
                 class="inbox-filter-pill mv-tabular"
-                :class="{ 'is-active': taskFilter === opt.key }"
+                :class="{ 'is-active': taskFilter === opt.key, 'is-warn': opt.warn }"
                 @click="taskFilter = opt.key as TaskFilter"
               >
                 {{ opt.label }}
@@ -884,10 +1077,10 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="d-flex align-center ga-2">
+          <div class="d-flex align-center flex-wrap ga-2">
             <VChip v-if="taskCounts.active > 0" size="x-small" variant="tonal" color="info">
               <VProgressCircular indeterminate size="10" width="1.5" color="info" class="mr-1" />
-              自动刷新
+              轮询中
             </VChip>
             <VBtn
               size="small"
@@ -905,8 +1098,38 @@ onBeforeUnmount(() => {
               :disabled="!tasks.length"
               @click="clearDialog.open = true"
             >
-              批量清理
+              清理
             </VBtn>
+          </div>
+        </div>
+
+        <!-- 批量整理栏（有勾选任务时浮现，无套娃） -->
+        <div v-if="selectedTasksList.length" class="inbox-batch-bar">
+          <span class="text-caption font-weight-medium mv-tabular">
+            已选 <strong>{{ selectedTasksList.length }}</strong> 项
+          </span>
+          <div class="d-flex align-center flex-wrap ga-2">
+            <VBtn
+              size="x-small"
+              variant="tonal"
+              color="primary"
+              prepend-icon="mdi-folder-move-outline"
+              :loading="batchTransferring"
+              @click="triggerBatchTransfer"
+            >
+              自动整理
+            </VBtn>
+            <VBtn
+              size="x-small"
+              variant="flat"
+              color="primary"
+              prepend-icon="mdi-magnify"
+              :disabled="batchTransferring"
+              @click="openManualTransfer(selectedTasksList)"
+            >
+              指定作品整理
+            </VBtn>
+            <VBtn size="x-small" variant="text" @click="selectedTaskHashes = []">取消</VBtn>
           </div>
         </div>
 
@@ -925,61 +1148,113 @@ onBeforeUnmount(() => {
             <VTable density="comfortable">
               <thead>
                 <tr>
-                  <th>任务名称</th>
-                  <th style="width: 110px">大小</th>
-                  <th style="width: 180px">进度与状态</th>
-                  <th style="width: 110px">提交时间</th>
-                  <th class="text-right" style="width: 100px">操作</th>
+                  <th style="width: 38px" class="pr-0">
+                    <VCheckboxBtn
+                      :model-value="allSelectableChecked"
+                      :disabled="!selectableFilteredTasks.length"
+                      density="compact"
+                      color="primary"
+                      @update:model-value="toggleSelectAllFiltered"
+                    />
+                  </th>
+                  <th>任务与整理状态</th>
+                  <th style="width: 100px">大小</th>
+                  <th style="width: 130px">离线状态</th>
+                  <th style="width: 105px">时间</th>
+                  <th class="text-right" style="width: 175px">操作</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="task in filteredTasks" :key="task.info_hash">
-                  <td style="max-width: 460px">
+                  <td class="pr-0">
+                    <VCheckboxBtn
+                      v-if="isTaskFinished(task)"
+                      :model-value="selectedTaskHashes.includes(task.info_hash)"
+                      density="compact"
+                      color="primary"
+                      @update:model-value="toggleSelectTask(task.info_hash)"
+                    />
+                  </td>
+                  <td style="max-width: 440px">
                     <div class="font-weight-medium text-truncate" :title="task.name || task.info_hash">
                       {{ task.name || task.info_hash }}
                     </div>
-                    <div class="text-caption text-medium-emphasis mv-mono text-truncate">
-                      {{ task.info_hash }}
+                    <div v-if="isTransferOk(task)" class="inbox-tr-sub text-success text-truncate" :title="task.neo_transfer?.target_path">
+                      <VChip size="x-small" variant="tonal" color="success" class="mr-1">已入库</VChip>
+                      <span class="mv-mono">{{ task.neo_transfer?.target_path || task.neo_transfer?.title }}</span>
+                    </div>
+                    <div v-else-if="isTransferFailed(task)" class="inbox-tr-sub text-warning text-truncate" :title="task.neo_transfer?.message">
+                      <VChip size="x-small" variant="tonal" color="warning" class="mr-1">识别失败</VChip>
+                      <span>{{ task.neo_transfer?.message }}</span>
                     </div>
                   </td>
                   <td class="text-no-wrap mv-tabular">{{ task.size ? formatBytes(task.size) : '-' }}</td>
                   <td>
-                    <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                      <VChip size="x-small" variant="tonal" :color="taskStatusMeta(task).color">
-                        {{ taskStatusMeta(task).label }}
-                      </VChip>
-                      <span class="text-caption text-medium-emphasis mv-tabular">
-                        {{ taskPercent(task) }}%
-                        <template v-if="formatSpeed(task.rateDownload)"> · {{ formatSpeed(task.rateDownload) }}</template>
-                      </span>
-                    </div>
-                    <VProgressLinear
-                      :model-value="taskPercent(task)"
-                      :color="taskStatusMeta(task).color"
-                      height="4"
-                      rounded
-                    />
+                    <template v-if="isTaskFinished(task)">
+                      <VChip size="x-small" variant="tonal" color="success">离线完成</VChip>
+                    </template>
+                    <template v-else-if="isTaskFailed(task)">
+                      <VChip size="x-small" variant="tonal" color="error">下载失败</VChip>
+                    </template>
+                    <template v-else>
+                      <div class="d-flex align-center justify-space-between ga-1 mb-1">
+                        <span class="text-caption text-info mv-tabular">{{ taskPercent(task) }}%</span>
+                        <span v-if="formatSpeed(task.rateDownload)" class="text-caption text-medium-emphasis mv-tabular">
+                          {{ formatSpeed(task.rateDownload) }}
+                        </span>
+                      </div>
+                      <VProgressLinear :model-value="taskPercent(task)" color="info" height="4" rounded />
+                    </template>
                   </td>
                   <td class="text-no-wrap text-caption text-medium-emphasis mv-tabular">
                     {{ formatTimeShort(task.add_time) }}
                   </td>
                   <td class="text-right text-no-wrap">
-                    <VBtn
-                      v-if="isTaskFinished(task)"
-                      icon="mdi-folder-move-outline"
-                      size="x-small"
-                      variant="text"
-                      color="primary"
-                      :loading="transferringHash === (task.info_hash || task.name || '')"
-                      :title="`使用 NEO 识别整理至 ${neoTransferTargetLabel}`"
-                      @click="triggerNeoTransfer(task)"
-                    />
+                    <template v-if="isTaskFinished(task)">
+                      <template v-if="isTransferFailed(task)">
+                        <VBtn
+                          size="x-small"
+                          variant="tonal"
+                          color="warning"
+                          prepend-icon="mdi-magnify"
+                          @click="openManualTransfer([task])"
+                        >
+                          指定作品
+                        </VBtn>
+                        <VBtn
+                          icon="mdi-restart"
+                          size="x-small"
+                          variant="text"
+                          title="重新自动识别"
+                          :loading="transferringHash === (task.info_hash || task.name || '')"
+                          @click="triggerNeoTransfer(task)"
+                        />
+                      </template>
+                      <template v-else-if="!isTransferOk(task)">
+                        <VBtn
+                          size="x-small"
+                          variant="tonal"
+                          color="primary"
+                          :loading="transferringHash === (task.info_hash || task.name || '')"
+                          @click="triggerNeoTransfer(task)"
+                        >
+                          整理
+                        </VBtn>
+                        <VBtn
+                          icon="mdi-magnify"
+                          size="x-small"
+                          variant="text"
+                          title="指定 TMDB 作品整理"
+                          @click="openManualTransfer([task])"
+                        />
+                      </template>
+                    </template>
                     <VBtn
                       v-if="task.url"
                       icon="mdi-content-copy"
                       size="x-small"
                       variant="text"
-                      title="复制离线链接"
+                      title="复制链接"
                       @click="copyText(task.url)"
                     />
                     <VBtn
@@ -1000,40 +1275,61 @@ onBeforeUnmount(() => {
           <div class="mv-mobile-only pa-3">
             <div class="mv-list-group">
               <div v-for="task in filteredTasks" :key="task.info_hash" class="mv-list-row">
-                <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                  <span class="font-weight-medium text-body-2 text-truncate min-w-0">{{ task.name || task.info_hash }}</span>
+                <div class="d-flex align-start ga-2 mb-1">
+                  <VCheckboxBtn
+                    v-if="isTaskFinished(task)"
+                    :model-value="selectedTaskHashes.includes(task.info_hash)"
+                    density="compact"
+                    color="primary"
+                    @update:model-value="toggleSelectTask(task.info_hash)"
+                  />
+                  <div class="min-w-0 flex-grow-1">
+                    <div class="font-weight-medium text-body-2 text-truncate">{{ task.name || task.info_hash }}</div>
+                    <div v-if="isTransferOk(task)" class="text-caption text-success mt-1 text-truncate">
+                      已入库 · {{ task.neo_transfer?.target_path || task.neo_transfer?.title }}
+                    </div>
+                    <div v-else-if="isTransferFailed(task)" class="text-caption text-warning mt-1">
+                      识别失败 · {{ task.neo_transfer?.message }}
+                    </div>
+                  </div>
                   <VChip size="x-small" variant="tonal" class="flex-shrink-0" :color="taskStatusMeta(task).color">
                     {{ taskStatusMeta(task).label }}
                   </VChip>
                 </div>
                 <VProgressLinear
+                  v-if="!isTaskFinished(task) && !isTaskFailed(task)"
                   :model-value="taskPercent(task)"
-                  :color="taskStatusMeta(task).color"
+                  color="info"
                   height="4"
                   rounded
                   class="my-2"
                 />
-                <div class="d-flex align-center justify-space-between ga-2">
+                <div class="d-flex align-center justify-space-between ga-2 mt-1">
                   <span class="text-caption text-medium-emphasis mv-tabular">
-                    {{ task.size ? formatBytes(task.size) : '-' }} · {{ taskPercent(task) }}% · {{ formatTimeShort(task.add_time) }}
+                    {{ task.size ? formatBytes(task.size) : '-' }} · {{ formatTimeShort(task.add_time) }}
                   </span>
                   <div class="d-flex align-center ga-1">
-                    <VBtn
-                      v-if="isTaskFinished(task)"
-                      icon="mdi-folder-move-outline"
-                      size="x-small"
-                      variant="text"
-                      color="primary"
-                      :loading="transferringHash === (task.info_hash || task.name || '')"
-                      @click="triggerNeoTransfer(task)"
-                    />
-                    <VBtn
-                      v-if="task.url"
-                      icon="mdi-content-copy"
-                      size="x-small"
-                      variant="text"
-                      @click="copyText(task.url)"
-                    />
+                    <template v-if="isTaskFinished(task)">
+                      <VBtn
+                        v-if="isTransferFailed(task)"
+                        size="x-small"
+                        variant="tonal"
+                        color="warning"
+                        @click="openManualTransfer([task])"
+                      >
+                        指定作品
+                      </VBtn>
+                      <VBtn
+                        v-else-if="!isTransferOk(task)"
+                        size="x-small"
+                        variant="tonal"
+                        color="primary"
+                        :loading="transferringHash === (task.info_hash || task.name || '')"
+                        @click="triggerNeoTransfer(task)"
+                      >
+                        整理
+                      </VBtn>
+                    </template>
                     <VBtn
                       icon="mdi-delete-outline"
                       size="x-small"
@@ -1384,6 +1680,118 @@ onBeforeUnmount(() => {
       </VCard>
     </VDialog>
 
+    <!-- 指定作品（TMDB）整理弹窗 -->
+    <VDialog v-model="manualDialog.open" max-width="520">
+      <VCard class="mv-dialog">
+        <div class="mv-dialog__header">
+          <div class="d-flex align-center ga-2">
+            <VIcon icon="mdi-magnify" size="18" color="primary" />
+            <span class="font-weight-semibold">
+              指定作品整理{{ manualDialog.tasks.length > 1 ? ` (${manualDialog.tasks.length} 项)` : '' }}
+            </span>
+          </div>
+          <VBtn icon="mdi-close" size="small" variant="text" @click="manualDialog.open = false" />
+        </div>
+        <VCardText class="pa-4">
+          <div class="inbox-well mb-3 text-caption text-medium-emphasis text-truncate">
+            {{
+              manualDialog.tasks.length === 1
+                ? manualDialog.tasks[0]?.name || manualDialog.tasks[0]?.info_hash
+                : `${manualDialog.tasks[0]?.name || ''} 等 ${manualDialog.tasks.length} 个任务`
+            }}
+          </div>
+
+          <div class="d-flex ga-2 mb-3">
+            <VTextField
+              v-model="manualDialog.query"
+              label="搜索片名"
+              placeholder="输入中文或英文完整片名回车搜索"
+              variant="outlined"
+              density="compact"
+              hide-details
+              @keyup.enter="searchMediaForManual"
+            />
+            <VBtn
+              size="small"
+              variant="tonal"
+              color="primary"
+              prepend-icon="mdi-magnify"
+              :loading="manualDialog.searching"
+              style="height: 40px"
+              @click="searchMediaForManual"
+            >
+              搜索
+            </VBtn>
+          </div>
+
+          <div v-if="manualDialog.results.length" class="inbox-cand-list mb-3">
+            <button
+              v-for="cand in manualDialog.results"
+              :key="`${cand.type}_${cand.tmdb_id}`"
+              type="button"
+              class="inbox-cand-row"
+              :class="{ 'is-active': manualDialog.tmdbid === String(cand.tmdb_id) }"
+              @click="pickManualCandidate(cand)"
+            >
+              <span class="font-weight-medium text-truncate">{{ cand.title }}</span>
+              <span class="text-caption text-medium-emphasis flex-shrink-0">
+                {{ cand.year || '-' }} · {{ cand.type }} · #{{ cand.tmdb_id }}
+              </span>
+            </button>
+          </div>
+
+          <VRow dense>
+            <VCol cols="5">
+              <VTextField
+                v-model="manualDialog.tmdbid"
+                label="TMDB ID"
+                placeholder="如 283692"
+                variant="outlined"
+                density="compact"
+                hide-details
+              />
+            </VCol>
+            <VCol cols="4">
+              <VSelect
+                v-model="manualDialog.mtype"
+                label="类型"
+                :items="['电视剧', '电影']"
+                variant="outlined"
+                density="compact"
+                hide-details
+              />
+            </VCol>
+            <VCol cols="3">
+              <VTextField
+                v-model="manualDialog.season"
+                label="季(可选)"
+                placeholder="自动"
+                type="number"
+                variant="outlined"
+                density="compact"
+                hide-details
+              />
+            </VCol>
+          </VRow>
+
+          <div class="d-flex justify-end ga-2 mt-4">
+            <VBtn size="small" variant="text" @click="manualDialog.open = false">取消</VBtn>
+            <VBtn
+              size="small"
+              color="primary"
+              variant="flat"
+              prepend-icon="mdi-check"
+              :loading="manualDialog.submitting"
+              :disabled="!manualDialog.tmdbid.trim()"
+              @click="submitManualTransfer"
+            >
+              开始整理
+            </VBtn>
+          </div>
+        </VCardText>
+      </VCard>
+    </VDialog>
+
     <!-- 批量清理离线任务弹窗 -->
     <VDialog v-model="clearDialog.open" max-width="430">
       <VCard class="mv-dialog">
@@ -1540,6 +1948,65 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.inbox-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  background: rgba(var(--v-theme-primary), 0.06);
+  border-bottom: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
+}
+
+.inbox-tr-sub {
+  display: flex;
+  align-items: center;
+  margin-top: 3px;
+  font-size: 11.5px;
+}
+
+.inbox-filter-pill.is-warn:not(.is-active) {
+  color: rgb(var(--v-theme-warning));
+}
+
+.inbox-cand-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 196px;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
+}
+
+.inbox-cand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border: none;
+  background: transparent;
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.inbox-cand-row + .inbox-cand-row {
+  border-top: 1px solid var(--mp-hairline, rgba(var(--v-theme-on-surface), 0.07));
+}
+
+.inbox-cand-row:hover {
+  background: rgba(var(--v-theme-on-surface), 0.045);
+}
+
+.inbox-cand-row.is-active {
+  background: rgba(var(--v-theme-primary), 0.11);
+  color: rgb(var(--v-theme-primary));
 }
 
 .inbox-dir-pill:hover {
