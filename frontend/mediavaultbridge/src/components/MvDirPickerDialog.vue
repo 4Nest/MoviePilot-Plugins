@@ -383,8 +383,7 @@ watch(
   gap: 2px;
   padding: 4px;
   border-radius: 10px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.07));
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
 }
 
 .mv-picker-row {

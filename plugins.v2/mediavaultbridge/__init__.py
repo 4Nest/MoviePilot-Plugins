@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from datetime import datetime
@@ -22,18 +23,24 @@ from app.plugins.mediavaultbridge.engine import (
     DEFAULT_SKIP_RETRY_KEYWORDS,
     PathMappingRule,
     classify_failed_event,
+    diff_tracked_offline_tasks,
     evaluate_retry_candidates,
     extract_115_share_urls,
     extract_cloud_guard_risk,
+    extract_info_hash_from_url,
     extract_monitor_mapping_rules,
-    map_mp_path_to_mv,
+    extract_offline_urls,
+    find_cloud_move_source_rule,
+    is_monitor_busy,
+    resolve_cloud_dir_to_strm,
     resolve_transfer_file_paths,
-    select_monitor_sync_rule_indices,
+    summarize_offline_tasks,
 )
 from app.schemas.types import EventType, NotificationType
 
 MAX_LOG_ENTRIES = 200
 MAX_TRACKER_ENTRIES = 500
+MAX_OFFLINE_TRACKER_ENTRIES = 200
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -43,8 +50,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "timeout": 20,
     "notify": True,
     "default_storage": "115-default",
-    "default_emby_slug": "emby-default",
-    "debounce_seconds": 30,
     "path_mappings": [
         {
             "mp_prefix": "/media/link",
@@ -72,29 +77,22 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "enabled": True,
         "query_mv_fallback": True,
     },
-    "transfer_hooks": {
-        "enabled": True,
-        "trigger_monitor_sync": False,
-        "trigger_strm_generate": False,
-        "strm_overwrite": False,
-        "trigger_scrape": False,
-    },
-    "delete_hooks": {
-        "enabled": True,
-        "trigger_cleanup_scan": True,
-        "trigger_orphan_scan": False,
-    },
-    "emby_hooks": {
-        "enabled": False,
-        "run_mediainfo": True,
-        "run_thumbnail": False,
-        "run_intro_skip": False,
-    },
     "share_transfer": {
         "enabled": True,
         "listen_user_message": True,
         "default_target_path": "",
         "trigger_strm_after": False,
+    },
+    "offline_download": {
+        "enabled": True,
+        "listen_user_message": True,
+        "default_storage": "",
+        "default_target_path": "",
+        "delete_after_upload": False,
+        "watch_completion": True,
+        "notify_on_complete": True,
+        "trigger_strm_after": False,
+        "trigger_scrape_after": False,
     },
 }
 
@@ -104,59 +102,30 @@ def _now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _extract_transfer_dest_path(event_data: Dict[str, Any]) -> str:
-    """从 TransferComplete / HistoryDeleted 事件载荷中提取目标媒体路径。"""
-    if not isinstance(event_data, dict):
-        return ""
-    transferinfo = event_data.get("transferinfo")
-    if transferinfo is not None:
-        target_item = getattr(transferinfo, "target_item", None)
-        if target_item is not None:
-            path = getattr(target_item, "path", None)
-            if path:
-                return str(path)
-        target_diritem = getattr(transferinfo, "target_diritem", None)
-        if target_diritem is not None:
-            path = getattr(target_diritem, "path", None)
-            if path:
-                return str(path)
-        if isinstance(transferinfo, dict):
-            for key in ("target_path", "dest", "path"):
-                if transferinfo.get(key):
-                    return str(transferinfo[key])
-    for key in ("dest", "target_path", "path", "src"):
-        val = event_data.get(key)
-        if val:
-            return str(val)
-    return ""
-
-
 class MediaVaultBridge(_PluginBase):
     """联动 MediaVault (Muvyo) 的综合管家插件。"""
 
     plugin_name = "MediaVault 联动管家"
     plugin_desc = (
-        "联动 MediaVault (Muvyo)：整理历史 STRM/云盘路径透传、115 上传队列与风控熔断保护、"
-        "STRM 实时进度与体检清理闭环、入库联动、Emby 后处理与分享转存。"
+        "联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存、整理历史 STRM/云盘路径透传、"
+        "115 上传队列与风控护盾、STRM 体检清理闭环。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.3.0"
+    plugin_version = "1.4.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
-    plugin_label = "网盘,STRM,115,联动"
+    plugin_label = "网盘,STRM,115,离线下载,联动"
     plugin_config_prefix = "mediavaultbridge_"
     plugin_order = 25
     auth_level = 1
 
     def __init__(self) -> None:
-        """初始化插件运行态、防抖定时器与并发锁。"""
+        """初始化插件运行态与并发锁。"""
         super().__init__()
         self._enabled = False
         self._config: Dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
-        self._lock = threading.Lock()
         self._retry_lock = threading.Lock()
-        self._debounce_timer: Optional[threading.Timer] = None
-        self._pending_paths: List[str] = []
+        self._offline_watch_lock = threading.Lock()
         self._mv_monitor_config_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
         self._mv_rules_cache: Tuple[float, List[PathMappingRule]] = (0.0, [])
         self._strm_lookup_cache: Dict[str, Tuple[float, Optional[Dict[str, str]]]] = {}
@@ -176,13 +145,13 @@ class MediaVaultBridge(_PluginBase):
         merged = copy.deepcopy(DEFAULT_CONFIG)
         if isinstance(config, dict):
             for key, value in config.items():
+                if key in ("emby_hooks", "default_emby_slug", "delete_hooks", "transfer_hooks", "debounce_seconds"):
+                    continue
                 if key in (
                     "upload_retry",
                     "history_bridge",
-                    "transfer_hooks",
-                    "delete_hooks",
-                    "emby_hooks",
                     "share_transfer",
+                    "offline_download",
                 ):
                     if isinstance(value, dict):
                         merged[key].update(value)
@@ -195,8 +164,6 @@ class MediaVaultBridge(_PluginBase):
         merged["timeout"] = max(5, min(120, int(merged.get("timeout") or 20)))
         merged["notify"] = bool(merged.get("notify", True))
         merged["default_storage"] = str(merged.get("default_storage") or "115-default").strip() or "115-default"
-        merged["default_emby_slug"] = str(merged.get("default_emby_slug") or "emby-default").strip() or "emby-default"
-        merged["debounce_seconds"] = max(5, min(600, int(merged.get("debounce_seconds") or 30)))
 
         raw_mappings = merged.get("path_mappings")
         mappings: List[Dict[str, Any]] = []
@@ -249,6 +216,23 @@ class MediaVaultBridge(_PluginBase):
         hb = merged["history_bridge"]
         hb["enabled"] = bool(hb.get("enabled", True))
         hb["query_mv_fallback"] = bool(hb.get("query_mv_fallback", True))
+
+        st = merged["share_transfer"]
+        st["enabled"] = bool(st.get("enabled", True))
+        st["listen_user_message"] = bool(st.get("listen_user_message", True))
+        st["default_target_path"] = str(st.get("default_target_path") or "").strip()
+        st["trigger_strm_after"] = bool(st.get("trigger_strm_after", False))
+
+        od = merged["offline_download"]
+        od["enabled"] = bool(od.get("enabled", True))
+        od["listen_user_message"] = bool(od.get("listen_user_message", True))
+        od["default_storage"] = str(od.get("default_storage") or "").strip()
+        od["default_target_path"] = str(od.get("default_target_path") or "").strip()
+        od["delete_after_upload"] = bool(od.get("delete_after_upload", False))
+        od["watch_completion"] = bool(od.get("watch_completion", True))
+        od["notify_on_complete"] = bool(od.get("notify_on_complete", True))
+        od["trigger_strm_after"] = bool(od.get("trigger_strm_after", False))
+        od["trigger_scrape_after"] = bool(od.get("trigger_scrape_after", False))
         return merged
 
     def _build_client(
@@ -298,8 +282,15 @@ class MediaVaultBridge(_PluginBase):
 
     @staticmethod
     def get_command() -> List[Dict[str, Any]]:
-        """注册远程交互命令（一键重试失败上传、115 分享转存）。"""
+        """注册远程交互命令（离线下载、失败重试）。"""
         return [
+            {
+                "cmd": "/mv_offline",
+                "event": EventType.PluginAction,
+                "desc": "查看或提交 MediaVault 115 离线下载任务",
+                "category": "网盘",
+                "data": {"action": "mv_offline_download"},
+            },
             {
                 "cmd": "/mv_retry",
                 "event": EventType.PluginAction,
@@ -307,35 +298,42 @@ class MediaVaultBridge(_PluginBase):
                 "category": "网盘",
                 "data": {"action": "mv_retry_uploads"},
             },
-            {
-                "cmd": "/mv_sync",
-                "event": EventType.PluginAction,
-                "desc": "触发 MediaVault 目录监控同步",
-                "category": "网盘",
-                "data": {"action": "mv_trigger_sync"},
-            },
         ]
 
     def get_service(self) -> List[Dict[str, Any]]:
-        """注册 115 上传失败巡检与自动重试定时任务。"""
-        ur = self._config.get("upload_retry") or {}
-        if not self._enabled or not ur.get("enabled"):
+        """注册 115 上传失败巡检与离线下载完成追踪定时任务。"""
+        if not self._enabled:
             return []
-        cron = str(ur.get("cron") or "*/15 * * * *").strip()
-        try:
-            trigger = CronTrigger.from_crontab(cron)
-        except Exception as err:
-            logger.warning(f"[MediaVaultBridge] 无效的定时表达式 {cron!r}，回退默认每 15 分钟: {err}")
-            trigger = CronTrigger.from_crontab("*/15 * * * *")
-        return [
-            {
-                "id": "mediavault_upload_retry",
-                "name": "MediaVault 115 上传失败巡检与重试",
-                "trigger": trigger,
-                "func": self.run_upload_retry_cycle,
-                "kwargs": {"source": "schedule"},
-            }
-        ]
+        services: List[Dict[str, Any]] = []
+        ur = self._config.get("upload_retry") or {}
+        if ur.get("enabled"):
+            cron = str(ur.get("cron") or "*/15 * * * *").strip()
+            try:
+                trigger = CronTrigger.from_crontab(cron)
+            except Exception as err:
+                logger.warning(f"[MediaVaultBridge] 无效的定时表达式 {cron!r}，回退默认每 15 分钟: {err}")
+                trigger = CronTrigger.from_crontab("*/15 * * * *")
+            services.append(
+                {
+                    "id": "mediavault_upload_retry",
+                    "name": "MediaVault 115 上传失败巡检与重试",
+                    "trigger": trigger,
+                    "func": self.run_upload_retry_cycle,
+                    "kwargs": {"source": "schedule"},
+                }
+            )
+        od = self._config.get("offline_download") or {}
+        if od.get("enabled") and od.get("watch_completion", True):
+            services.append(
+                {
+                    "id": "mediavault_offline_watch",
+                    "name": "MediaVault 离线任务完成追踪与联动",
+                    "trigger": CronTrigger.from_crontab("*/3 * * * *"),
+                    "func": self.run_offline_watch_cycle,
+                    "kwargs": {"source": "schedule"},
+                }
+            )
+        return services
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """Vue 模式下返回当前默认配置模型。"""
@@ -346,12 +344,9 @@ class MediaVaultBridge(_PluginBase):
         return []
 
     def stop_service(self) -> None:
-        """取消未执行的防抖定时器并清理待处理队列。"""
-        with self._lock:
-            if self._debounce_timer is not None:
-                self._debounce_timer.cancel()
-                self._debounce_timer = None
-            self._pending_paths.clear()
+        """插件停止时清理运行态缓存。"""
+        self._mv_monitor_config_cache = (0.0, {})
+        self._mv_rules_cache = (0.0, [])
 
     # ── 日志与持久化状态 ───────────────────────────────────────────────────────
 
@@ -394,6 +389,275 @@ class MediaVaultBridge(_PluginBase):
             )
             tracker = dict(ordered[:MAX_TRACKER_ENTRIES])
         self.save_data("retry_tracker", tracker)
+
+    def _get_offline_tracker(self) -> Dict[str, Dict[str, Any]]:
+        """读取正在追踪完成状态的离线任务表。"""
+        data = self.get_data("offline_tracker")
+        return data if isinstance(data, dict) else {}
+
+    def _save_offline_tracker(self, tracker: Dict[str, Dict[str, Any]]) -> None:
+        """持久化离线任务追踪表并裁剪上限。"""
+        if len(tracker) > MAX_OFFLINE_TRACKER_ENTRIES:
+            ordered = sorted(
+                tracker.items(),
+                key=lambda kv: float((kv[1] or {}).get("submitted_ts") or 0.0),
+                reverse=True,
+            )
+            tracker = dict(ordered[:MAX_OFFLINE_TRACKER_ENTRIES])
+        self.save_data("offline_tracker", tracker)
+
+    def _resolve_offline_storage(self, storage: str = "") -> str:
+        """确定离线下载目标云盘标识（入参 > 离线默认存储 > 全局默认存储）。"""
+        od = self._config.get("offline_download") or {}
+        return (
+            str(storage or "").strip()
+            or str(od.get("default_storage") or "").strip()
+            or str(self._config.get("default_storage") or "115-default").strip()
+            or "115-default"
+        )
+
+    def _trigger_cloud_dir_post_actions(
+        self,
+        client: MediaVaultClient,
+        cloud_dir: str,
+        storage: str,
+        trigger_strm: bool = False,
+        trigger_scrape: bool = False,
+        source_label: str = "云盘入库",
+    ) -> List[str]:
+        """在离线下载完成或分享转存完成后，按云盘映射自动触发增量 STRM / 刮削。"""
+        if not cloud_dir or (not trigger_strm and not trigger_scrape):
+            return []
+        rules = self._effective_mapping_rules(allow_remote=True)
+        mapped = resolve_cloud_dir_to_strm(cloud_dir, rules, storage=storage)
+        if not mapped:
+            self._append_log(
+                "offline_download",
+                "warning",
+                f"{source_label}未命中 STRM 映射规则，跳过后处理",
+                f"cloud_dir={cloud_dir} storage={storage}",
+            )
+            return []
+
+        actions_done: List[str] = []
+        if trigger_strm and mapped.get("strm_dir"):
+            monitor_cfg = self._get_cached_monitor_config(client=client, ttl_seconds=60.0)
+            move_rule = find_cloud_move_source_rule(mapped["cloud_dir"], monitor_cfg)
+            if move_rule:
+                self._append_log(
+                    "offline_download",
+                    "warning",
+                    f"{source_label}已跳过中转目录 STRM 生成",
+                    f"{mapped['cloud_dir']} 由 MV 规则#{move_rule['rule_idx']} 自动移至 {move_rule['target_dir']} 并生成 STRM",
+                )
+            else:
+                try:
+                    client.strm_generate(
+                        source_dir=mapped["cloud_dir"],
+                        target_dir=mapped["strm_dir"],
+                        cloud=mapped.get("storage") or storage,
+                        overwrite=False,
+                    )
+                    actions_done.append(f"增量STRM({mapped['strm_dir']})")
+                except Exception as err:
+                    self._append_log(
+                        "offline_download",
+                        "warning",
+                        f"{source_label}联动 STRM 失败",
+                        f"{mapped['cloud_dir']}: {err}",
+                    )
+        if trigger_scrape and (mapped.get("strm_dir") or mapped.get("cloud_dir")):
+            target = mapped.get("strm_dir") or mapped["cloud_dir"]
+            try:
+                client.scrape_directory(target_dir=target)
+                actions_done.append(f"刮削({target})")
+            except Exception as err:
+                self._append_log(
+                    "offline_download",
+                    "warning",
+                    f"{source_label}联动刮削失败",
+                    f"{target}: {err}",
+                )
+        return actions_done
+
+    def _submit_offline_urls(
+        self,
+        raw_text: str,
+        wp_path: str = "",
+        storage: str = "",
+        delete_after_upload: Optional[bool] = None,
+        source: str = "web",
+        include_http: bool = True,
+    ) -> Dict[str, Any]:
+        """提取并提交离线下载链接，同时登记可追踪的磁力任务 hash。"""
+        client = self._build_client()
+        if not client.is_configured():
+            raise MediaVaultError("请先配置 MediaVault 地址与 API Key")
+
+        urls = extract_offline_urls(raw_text, include_http=include_http)
+        if not urls:
+            raise MediaVaultError("未识别到有效的磁力、电驴或直链离线下载地址")
+
+        od = self._config.get("offline_download") or {}
+        target_storage = self._resolve_offline_storage(storage)
+        target_path = (
+            str(wp_path).strip()
+            if wp_path is not None and str(wp_path).strip()
+            else str(od.get("default_target_path") or "").strip()
+        )
+        del_after = (
+            bool(delete_after_upload)
+            if delete_after_upload is not None
+            else (bool(od.get("delete_after_upload", False)) if od.get("delete_after_upload") else None)
+        )
+
+        res = client.offline_add(
+            urls="\n".join(urls),
+            wp_path=target_path,
+            storage=target_storage,
+            delete_after_upload=del_after,
+        )
+
+        # 登记磁力任务的 info_hash 以便后台追踪完成通知与自动 STRM
+        tracked_count = 0
+        if od.get("watch_completion", True):
+            tracker = self._get_offline_tracker()
+            now_ts = time.time()
+            for u in urls:
+                ih = extract_info_hash_from_url(u)
+                if not ih:
+                    continue
+                tracker[ih] = {
+                    "info_hash": ih,
+                    "url": u[:300],
+                    "storage": target_storage,
+                    "wp_path": target_path,
+                    "source": source,
+                    "submitted_ts": now_ts,
+                }
+                tracked_count += 1
+            if tracked_count:
+                self._save_offline_tracker(tracker)
+
+        summary = f"提交 {len(urls)} 条离线下载任务（{target_storage}）"
+        detail = f"来源={source}；目录={target_path or '默认离线目录'}；首个链接={urls[0][:120]}"
+        self._append_log("offline_download", "success", summary, detail)
+        return {
+            "count": len(urls),
+            "urls": urls,
+            "storage": target_storage,
+            "wp_path": target_path,
+            "tracked_count": tracked_count,
+            "result": res,
+        }
+
+    def run_offline_watch_cycle(self, source: str = "schedule") -> Dict[str, Any]:
+        """巡检由插件提交的离线下载任务状态；完成时推送通知并按开关自动触发增量 STRM / 刮削。"""
+        tracker = self._get_offline_tracker()
+        if not tracker:
+            return {"success": True, "checked": 0, "completed": 0, "failed": 0}
+
+        client = self._build_client()
+        if not client.is_configured():
+            return {"success": False, "message": "未配置 MediaVault 地址或 API Key"}
+
+        if not self._offline_watch_lock.acquire(blocking=False):
+            return {"success": False, "message": "上一次离线任务巡检尚未结束"}
+
+        try:
+            od = self._config.get("offline_download") or {}
+            by_storage: Dict[str, Dict[str, Dict[str, Any]]] = {}
+            for key, rec in tracker.items():
+                if not isinstance(rec, dict):
+                    continue
+                st = str(rec.get("storage") or self._resolve_offline_storage())
+                by_storage.setdefault(st, {})[key] = rec
+
+            completed_all: List[Dict[str, Any]] = []
+            failed_all: List[Dict[str, Any]] = []
+            next_tracker: Dict[str, Dict[str, Any]] = {}
+
+            for storage, sub_tracker in by_storage.items():
+                try:
+                    resp = client.offline_tasks(storage=storage, page=1)
+                    tasks = resp.get("tasks") if isinstance(resp, dict) else []
+                    if not isinstance(tasks, list):
+                        tasks = []
+                except Exception as err:
+                    logger.debug(f"[MediaVaultBridge] 轮询离线任务失败({storage}): {err}")
+                    next_tracker.update(sub_tracker)
+                    continue
+
+                diff = diff_tracked_offline_tasks(sub_tracker, tasks)
+                completed_all.extend(diff["completed"])
+                failed_all.extend(diff["failed"])
+                next_tracker.update(diff["remaining"])
+
+            self._save_offline_tracker(next_tracker)
+
+            if completed_all:
+                post_notes: List[str] = []
+                if od.get("trigger_strm_after") or od.get("trigger_scrape_after"):
+                    seen_dirs = set()
+                    for item in completed_all:
+                        wp_path = str(item.get("wp_path") or "").strip()
+                        st = str(item.get("storage") or self._resolve_offline_storage())
+                        key = (st, wp_path)
+                        if not wp_path or key in seen_dirs:
+                            continue
+                        seen_dirs.add(key)
+                        done = self._trigger_cloud_dir_post_actions(
+                            client=client,
+                            cloud_dir=wp_path,
+                            storage=st,
+                            trigger_strm=bool(od.get("trigger_strm_after")),
+                            trigger_scrape=bool(od.get("trigger_scrape_after")),
+                            source_label="离线完成",
+                        )
+                        post_notes.extend(done)
+
+                names = "\n".join(f"- {it.get('name') or it.get('info_hash')}" for it in completed_all[:5])
+                suffix = f"\n等共 {len(completed_all)} 项" if len(completed_all) > 5 else ""
+                post_line = f"\n自动联动：{'、'.join(post_notes)}" if post_notes else ""
+                self._append_log(
+                    "offline_download",
+                    "success",
+                    f"{len(completed_all)} 个离线下载任务已完成",
+                    f"来源={source}；{'; '.join(str(it.get('name') or it.get('info_hash')) for it in completed_all[:3])}"
+                    + (f"；联动={'、'.join(post_notes)}" if post_notes else ""),
+                )
+                if od.get("notify_on_complete", True):
+                    self._send_notice(
+                        "MediaVault 离线下载已完成",
+                        f"以下离线任务已下载完成：\n{names}{suffix}{post_line}",
+                    )
+
+            if failed_all:
+                names = "\n".join(
+                    f"- {it.get('name') or it.get('info_hash')} ({it.get('status_text') or '失败'})"
+                    for it in failed_all[:5]
+                )
+                self._append_log(
+                    "offline_download",
+                    "error",
+                    f"{len(failed_all)} 个离线下载任务失败",
+                    names,
+                )
+                if od.get("notify_on_complete", True):
+                    self._send_notice(
+                        "MediaVault 离线下载失败",
+                        f"以下离线任务下载失败：\n{names}",
+                    )
+
+            return {
+                "success": True,
+                "checked": len(tracker),
+                "completed": len(completed_all),
+                "failed": len(failed_all),
+                "remaining": len(next_tracker),
+            }
+        finally:
+            self._offline_watch_lock.release()
 
     def _send_notice(self, title: str, text: str) -> None:
         """按全局通知开关发送 MoviePilot 系统消息。"""
@@ -485,23 +749,41 @@ class MediaVaultBridge(_PluginBase):
             to_clear_and_retry = evaluated["to_clear_and_retry"]
             manual_items = evaluated["manual_confirm"]
             retried_ids: List[int] = []
+            retried_events: List[Dict[str, Any]] = []
             attempts_deleted = 0
+            skipped_clear_busy = False
             now_ts = time.time()
 
             if to_clear_and_retry:
-                clear_res = client.clear_offline115_attempts(attempts_dir=attempts_dir)
-                attempts_deleted = int(clear_res.get("deleted") or 0)
-                lock_ids = [int(ev["id"]) for ev in to_clear_and_retry]
-                client.batch_retry_monitor_events(event_ids=lock_ids, force=True)
-                retried_ids.extend(lock_ids)
+                # 清理全局 offline115-attempts/*.json 前强校验监控空闲，避免误删在途上传任务的防重锁
+                try:
+                    busy, busy_reason = is_monitor_busy(client.monitor_status())
+                except Exception:
+                    busy, busy_reason = False, ""
+                if busy:
+                    skipped_clear_busy = True
+                    self._append_log(
+                        "upload_retry",
+                        "warning",
+                        f"MV 上传忙碌（{busy_reason}），本轮跳过自动清锁重传（{len(to_clear_and_retry)} 项）",
+                        "待下轮巡检空闲后再清理尝试锁，避免误伤正在上传的文件",
+                    )
+                else:
+                    clear_res = client.clear_offline115_attempts(attempts_dir=attempts_dir)
+                    attempts_deleted = int(clear_res.get("deleted") or 0)
+                    lock_ids = [int(ev["id"]) for ev in to_clear_and_retry]
+                    client.batch_retry_monitor_events(event_ids=lock_ids, force=True)
+                    retried_ids.extend(lock_ids)
+                    retried_events.extend(to_clear_and_retry)
 
             if to_retry:
                 event_ids = [int(ev["id"]) for ev in to_retry]
                 force = bool(ur.get("force_retry", False))
                 client.batch_retry_monitor_events(event_ids=event_ids, force=force)
                 retried_ids.extend(event_ids)
+                retried_events.extend(to_retry)
 
-            all_retried_events = [*to_clear_and_retry, *to_retry]
+            all_retried_events = retried_events
             if retried_ids:
                 for eid in retried_ids:
                     key = str(eid)
@@ -515,7 +797,11 @@ class MediaVaultBridge(_PluginBase):
                     str(ev.get("file_name") or ev.get("id")) for ev in all_retried_events[:5]
                 )
                 suffix = f" 等 {len(all_retried_events)} 项" if len(all_retried_events) > 5 else ""
-                clear_note = f"（已清理 {attempts_deleted} 个 115 尝试锁 JSON）" if to_clear_and_retry else ""
+                clear_note = (
+                    f"（已清理 {attempts_deleted} 个 115 尝试锁 JSON）"
+                    if to_clear_and_retry and not skipped_clear_busy
+                    else ""
+                )
                 summary = f"已自动重试 {len(retried_ids)} 个 115 上传失败任务{clear_note}"
                 self._append_log("upload_retry", "success", summary, f"来源={source}；文件={names}{suffix}")
                 if ur.get("notify_on_retry", True):
@@ -558,6 +844,7 @@ class MediaVaultBridge(_PluginBase):
                 "manual_confirm_count": len(manual_items),
                 "cooldown_count": len(evaluated["cooldown"]),
                 "exhausted_count": len(evaluated["exhausted"]),
+                "skipped_clear_busy": skipped_clear_busy,
             }
         except Exception as err:
             logger.error(f"[MediaVaultBridge] 上传失败巡检异常: {err}")
@@ -566,203 +853,59 @@ class MediaVaultBridge(_PluginBase):
         finally:
             self._retry_lock.release()
 
-    # ── 核心业务：入库防抖聚合后处理 ──────────────────────────────────────────
-
-    def _schedule_transfer_flush(self, dest_path: str) -> None:
-        """将新入库路径放入防抖队列，等待窗口结束后统一触发 MediaVault 后处理。"""
-        delay = int(self._config.get("debounce_seconds") or 30)
-        with self._lock:
-            if dest_path and dest_path not in self._pending_paths:
-                self._pending_paths.append(dest_path)
-            if self._debounce_timer is not None:
-                self._debounce_timer.cancel()
-            timer = threading.Timer(delay, self._flush_pending_transfers)
-            timer.daemon = True
-            self._debounce_timer = timer
-            timer.start()
-
-    def _flush_pending_transfers(self) -> None:
-        """消费防抖队列并按开关依次触发监控同步、增量 STRM、刮削与 Emby 后处理。"""
-        with self._lock:
-            paths = list(self._pending_paths)
-            self._pending_paths.clear()
-            self._debounce_timer = None
-
-        if not self._enabled or not paths:
-            return
-
-        client = self._build_client()
-        if not client.is_configured():
-            return
-
-        th = self._config.get("transfer_hooks") or {}
-        eh = self._config.get("emby_hooks") or {}
-        rules = self._mapping_rules()
-        actions_done: List[str] = []
-        errors: List[str] = []
-
-        if th.get("enabled"):
-            if th.get("trigger_monitor_sync"):
-                monitor_cfg = self._get_cached_monitor_config(client=client)
-                if not monitor_cfg or not isinstance(monitor_cfg.get("rules"), list):
-                    actions_done.append("监控配置不可用，已跳过触发同步")
-                else:
-                    sync_plan = select_monitor_sync_rule_indices(
-                        paths=paths,
-                        monitor_config=monitor_cfg,
-                        skip_realtime=True,
-                    )
-                    for idx in sync_plan["rule_indices"]:
-                        try:
-                            client.trigger_monitor_sync(rule_idx=idx, full=False)
-                            actions_done.append(f"触发监控增量同步(规则#{idx})")
-                        except Exception as err:
-                            errors.append(f"监控同步失败(规则#{idx}): {err}")
-                    if sync_plan["skipped_realtime"]:
-                        skipped_dirs = "、".join(
-                            item["source_dir"] for item in sync_plan["skipped_realtime"]
-                        )
-                        actions_done.append(f"跳过实时监控目录({skipped_dirs})")
-                    elif not sync_plan["rule_indices"]:
-                        actions_done.append("未命中非实时监控规则，已跳过同步")
-
-            mapped_dirs: List[Dict[str, str]] = []
-            seen_dirs = set()
-            for p in paths:
-                mapped = map_mp_path_to_mv(p, rules, use_parent_dir=True)
-                if mapped and mapped["cloud_dir"] not in seen_dirs:
-                    seen_dirs.add(mapped["cloud_dir"])
-                    mapped_dirs.append(mapped)
-
-            if th.get("trigger_strm_generate"):
-                for m in mapped_dirs:
-                    try:
-                        client.strm_generate(
-                            source_dir=m["cloud_dir"],
-                            target_dir=m["strm_dir"],
-                            cloud=m["storage"],
-                            overwrite=bool(th.get("strm_overwrite", False)),
-                        )
-                        actions_done.append(f"增量STRM({m['cloud_dir']})")
-                    except Exception as err:
-                        errors.append(f"STRM生成失败({m['cloud_dir']}): {err}")
-
-            if th.get("trigger_scrape"):
-                for m in mapped_dirs:
-                    target = m["strm_dir"] or m["cloud_dir"]
-                    try:
-                        client.scrape_directory(target_dir=target)
-                        actions_done.append(f"刮削({target})")
-                    except Exception as err:
-                        errors.append(f"刮削失败({target}): {err}")
-
-        if eh.get("enabled"):
-            if eh.get("run_mediainfo"):
-                try:
-                    client.emby_mediainfo_run(scope="missing")
-                    actions_done.append("Emby MediaInfo")
-                except Exception as err:
-                    errors.append(f"Emby MediaInfo失败: {err}")
-            if eh.get("run_thumbnail"):
-                try:
-                    client.emby_thumbnail_run(scope="missing")
-                    actions_done.append("Emby 缩略图")
-                except Exception as err:
-                    errors.append(f"Emby 缩略图失败: {err}")
-            if eh.get("run_intro_skip"):
-                try:
-                    client.emby_intro_skip_detect(
-                        server_slug=str(self._config.get("default_emby_slug") or "emby-default"),
-                        only_missing=True,
-                    )
-                    actions_done.append("Emby 片头检测")
-                except Exception as err:
-                    errors.append(f"Emby 片头检测失败: {err}")
-
-        status = "error" if (errors and not actions_done) else ("warning" if errors else "success")
-        summary = f"入库聚合({len(paths)}项): " + ("、".join(actions_done) if actions_done else "无动作执行")
-        detail = "；".join(errors) if errors else f"路径样例: {paths[0]}"
-        self._append_log("transfer_hook", status, summary, detail)
-
     # ── 事件监听 ───────────────────────────────────────────────────────────────
-
-    @eventmanager.register(EventType.TransferComplete)
-    def on_transfer_complete(self, event: Event) -> None:
-        """监听 MoviePilot 媒体整理完成事件并入队防抖触发。"""
-        if not self._enabled or not event or not event.event_data:
-            return
-        th = self._config.get("transfer_hooks") or {}
-        eh = self._config.get("emby_hooks") or {}
-        has_transfer_action = bool(
-            th.get("enabled")
-            and (
-                th.get("trigger_monitor_sync")
-                or th.get("trigger_strm_generate")
-                or th.get("trigger_scrape")
-            )
-        )
-        has_emby_action = bool(
-            eh.get("enabled")
-            and (
-                eh.get("run_mediainfo")
-                or eh.get("run_thumbnail")
-                or eh.get("run_intro_skip")
-            )
-        )
-        if not has_transfer_action and not has_emby_action:
-            return
-        dest_path = _extract_transfer_dest_path(event.event_data)
-        self._schedule_transfer_flush(dest_path or "(unknown)")
-
-    @eventmanager.register(EventType.HistoryDeleted)
-    def on_history_deleted(self, event: Event) -> None:
-        """监听 MoviePilot 历史/源文件删除事件并触发 STRM 清理或孤立索引扫描。"""
-        if not self._enabled or not event or not event.event_data:
-            return
-        dh = self._config.get("delete_hooks") or {}
-        if not dh.get("enabled"):
-            return
-        client = self._build_client()
-        if not client.is_configured():
-            return
-
-        dest_path = _extract_transfer_dest_path(event.event_data)
-        mapped = map_mp_path_to_mv(dest_path, self._mapping_rules(), use_parent_dir=True) if dest_path else None
-        storage = (mapped or {}).get("storage") or str(self._config.get("default_storage") or "115-default")
-        cloud_dir = (mapped or {}).get("cloud_dir") or ""
-        strm_dir = (mapped or {}).get("strm_dir") or ""
-
-        actions_done: List[str] = []
-        errors: List[str] = []
-        if dh.get("trigger_cleanup_scan"):
-            try:
-                client.strm_cleanup_scan(strm_dir=strm_dir, cloud_dir=cloud_dir, storage=storage)
-                actions_done.append("STRM 清理扫描")
-            except Exception as err:
-                errors.append(f"STRM 清理扫描失败: {err}")
-        if dh.get("trigger_orphan_scan"):
-            try:
-                client.orphan_index_scan(storage=storage, path=cloud_dir)
-                actions_done.append("孤立索引扫描")
-            except Exception as err:
-                errors.append(f"孤立索引扫描失败: {err}")
-
-        if actions_done or errors:
-            status = "error" if (errors and not actions_done) else ("warning" if errors else "success")
-            self._append_log(
-                "delete_hook",
-                status,
-                "删片联动: " + ("、".join(actions_done) if actions_done else "触发失败"),
-                "；".join(errors) if errors else f"目标={dest_path or storage}",
-            )
 
     @eventmanager.register(EventType.PluginAction)
     def on_plugin_action(self, event: Event) -> None:
-        """响应远程命令（/mv_retry、/mv_sync）。"""
+        """响应远程命令（/mv_offline、/mv_retry）。"""
         if not self._enabled or not event or not event.event_data:
             return
         action = event.event_data.get("action")
-        if action == "mv_retry_uploads":
+        if action == "mv_offline_download":
+            arg_str = str(event.event_data.get("arg_str") or "").strip()
+            try:
+                if arg_str:
+                    info = self._submit_offline_urls(
+                        raw_text=arg_str,
+                        source="command",
+                        include_http=True,
+                    )
+                    quota_note = ""
+                    try:
+                        q = self._build_client().offline_quota(storage=info["storage"])
+                        if isinstance(q, dict) and q.get("surplus") is not None:
+                            quota_note = f"\n剩余配额：{q.get('surplus')} / {q.get('count', '-')}"
+                    except Exception:
+                        pass
+                    self._send_notice(
+                        "MediaVault 离线下载已提交",
+                        f"已提交 {info['count']} 条离线任务到 {info['storage']}（{info['wp_path'] or '默认目录'}）{quota_note}",
+                    )
+                else:
+                    client = self._build_client()
+                    storage = self._resolve_offline_storage()
+                    tasks_res = client.offline_tasks(storage=storage, page=1)
+                    summary = summarize_offline_tasks(tasks_res.get("tasks") if isinstance(tasks_res, dict) else [])
+                    quota_res = {}
+                    try:
+                        quota_res = client.offline_quota(storage=storage)
+                    except Exception:
+                        quota_res = {}
+                    quota_line = (
+                        f"剩余配额：{quota_res.get('surplus')} / {quota_res.get('count')}（单任务上限 {quota_res.get('max_size', '-')} GB）\n"
+                        if isinstance(quota_res, dict) and quota_res.get("surplus") is not None
+                        else ""
+                    )
+                    self._send_notice(
+                        "MediaVault 离线下载概览",
+                        f"存储：{storage}\n{quota_line}"
+                        f"任务总数：{summary['total']}（进行中 {summary['active']} · 已完成 {summary['finished']} · 失败 {summary['failed']}）\n"
+                        "发送 /mv_offline <磁力/电驴/直链> 可直接添加离线任务。",
+                    )
+            except Exception as err:
+                self._append_log("offline_download", "error", "远程命令离线操作失败", str(err))
+                self._send_notice("MediaVault 离线下载失败", str(err))
+        elif action == "mv_retry_uploads":
             result = self.run_upload_retry_cycle(source="command")
             msg = (
                 f"失败总数 {result.get('total_failed', 0)}，已重试 {result.get('retried_count', 0)} 项，"
@@ -771,55 +914,88 @@ class MediaVaultBridge(_PluginBase):
                 else f"执行失败：{result.get('message')}"
             )
             self._send_notice("MediaVault 115 失败重试结果", msg)
-        elif action == "mv_trigger_sync":
-            try:
-                self._build_client().trigger_monitor_sync(rule_idx=-1, full=False)
-                self._append_log("manual_action", "success", "远程命令触发目录监控同步", "")
-                self._send_notice("MediaVault 目录监控同步", "已成功触发增量同步")
-            except Exception as err:
-                self._append_log("manual_action", "error", "远程命令触发同步失败", str(err))
-                self._send_notice("MediaVault 目录监控同步失败", str(err))
 
     @eventmanager.register(EventType.UserMessage)
     def on_user_message(self, event: Event) -> None:
-        """监听用户消息中的 115 分享链接并自动调用 MediaVault 转存。"""
+        """监听用户消息中的 115 分享链接与磁力/电驴离线链接，自动调用 MediaVault 转存或离线下载。"""
         if not self._enabled or not event or not event.event_data:
             return
-        st = self._config.get("share_transfer") or {}
-        if not st.get("enabled") or not st.get("listen_user_message"):
-            return
         text = str(event.event_data.get("text") or "").strip()
-        links = extract_115_share_urls(text)
-        if not links:
+        if not text:
             return
 
         client = self._build_client()
         if not client.is_configured():
             return
 
-        storage = str(self._config.get("default_storage") or "115-default")
-        target_path = str(st.get("default_target_path") or "").strip()
-        results: List[str] = []
-        for item in links:
-            url = item["share_url"]
-            code = item["receive_code"]
-            try:
-                client.share_receive(
-                    share_url=url,
-                    target_path=target_path,
-                    storage=storage,
-                    receive_code=code,
-                )
-                results.append(f"✅ {url}")
-                self._append_log("share_transfer", "success", "消息自动转存 115 分享链接", url)
-            except Exception as err:
-                results.append(f"❌ {url} ({err})")
-                self._append_log("share_transfer", "error", "消息自动转存失败", f"{url}: {err}")
+        # 1. 115 分享链接自动转存
+        st = self._config.get("share_transfer") or {}
+        if st.get("enabled") and st.get("listen_user_message"):
+            links = extract_115_share_urls(text)
+            if links:
+                storage = str(self._config.get("default_storage") or "115-default")
+                target_path = str(st.get("default_target_path") or "").strip()
+                results: List[str] = []
+                succeeded_share = False
+                for item in links:
+                    url = item["share_url"]
+                    code = item["receive_code"]
+                    try:
+                        client.share_receive(
+                            share_url=url,
+                            target_path=target_path,
+                            storage=storage,
+                            receive_code=code,
+                        )
+                        succeeded_share = True
+                        results.append(f"✅ {url}")
+                        self._append_log("share_transfer", "success", "消息自动转存 115 分享链接", url)
+                    except Exception as err:
+                        results.append(f"❌ {url} ({err})")
+                        self._append_log("share_transfer", "error", "消息自动转存失败", f"{url}: {err}")
 
-        self._send_notice(
-            "MediaVault 115 分享链转存",
-            "\n".join(results),
-        )
+                if succeeded_share and st.get("trigger_strm_after") and target_path:
+                    post_done = self._trigger_cloud_dir_post_actions(
+                        client=client,
+                        cloud_dir=target_path,
+                        storage=storage,
+                        trigger_strm=True,
+                        trigger_scrape=False,
+                        source_label="分享转存",
+                    )
+                    if post_done:
+                        results.append(f"联动：{'、'.join(post_done)}")
+
+                self._send_notice(
+                    "MediaVault 115 分享链转存",
+                    "\n".join(results),
+                )
+
+        # 2. 磁力 / 电驴链接自动提交离线下载（严格排除普通 HTTP 网址以防误触）
+        od = self._config.get("offline_download") or {}
+        if od.get("enabled") and od.get("listen_user_message"):
+            offline_links = extract_offline_urls(text, include_http=False)
+            if offline_links:
+                try:
+                    info = self._submit_offline_urls(
+                        raw_text="\n".join(offline_links),
+                        source="user_message",
+                        include_http=False,
+                    )
+                    quota_note = ""
+                    try:
+                        q = client.offline_quota(storage=info["storage"])
+                        if isinstance(q, dict) and q.get("surplus") is not None:
+                            quota_note = f"\n剩余配额：{q.get('surplus')} / {q.get('count', '-')}"
+                    except Exception:
+                        pass
+                    self._send_notice(
+                        "MediaVault 自动提交离线下载",
+                        f"已从消息识别并提交 {info['count']} 条离线任务到 {info['storage']}（{info['wp_path'] or '默认目录'}）{quota_note}",
+                    )
+                except Exception as err:
+                    self._append_log("offline_download", "error", "消息自动提交离线失败", str(err))
+                    self._send_notice("MediaVault 自动离线下载失败", str(err))
 
     # ── 原生整理历史 STRM / 云盘路径桥接 ───────────────────────────────────────
 
@@ -1076,13 +1252,6 @@ class MediaVaultBridge(_PluginBase):
                 "summary": "标记 STRM 审计问题已解决",
             },
             {
-                "path": "/emby/failures",
-                "endpoint": self.api_emby_failures,
-                "methods": ["GET"],
-                "auth": "bear",
-                "summary": "查询 Emby 增强任务失败明细",
-            },
-            {
                 "path": "/actions/trigger",
                 "endpoint": self.api_trigger_action,
                 "methods": ["POST"],
@@ -1104,6 +1273,13 @@ class MediaVaultBridge(_PluginBase):
                 "summary": "解析 115 分享链接",
             },
             {
+                "path": "/share/browse",
+                "endpoint": self.api_share_browse,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "浏览 115 分享链接内文件列表",
+            },
+            {
                 "path": "/share/receive",
                 "endpoint": self.api_share_receive,
                 "methods": ["POST"],
@@ -1116,6 +1292,62 @@ class MediaVaultBridge(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "获取 115 分享转存历史",
+            },
+            {
+                "path": "/share/record/delete",
+                "endpoint": self.api_share_delete_record,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "删除单条分享转存记录",
+            },
+            {
+                "path": "/offline/overview",
+                "endpoint": self.api_offline_overview,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取离线下载路由、配额与任务列表",
+            },
+            {
+                "path": "/offline/add",
+                "endpoint": self.api_offline_add,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "提交磁力/电驴/HTTP 离线下载任务",
+            },
+            {
+                "path": "/offline/delete",
+                "endpoint": self.api_offline_delete,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "删除单条离线下载任务",
+            },
+            {
+                "path": "/offline/clear",
+                "endpoint": self.api_offline_clear,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按策略批量清空离线任务",
+            },
+            {
+                "path": "/cloud-guard/resume",
+                "endpoint": self.api_cloud_guard_resume,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "解除指定云盘 CloudGuard 风控熔断",
+            },
+            {
+                "path": "/cloud-guard/events",
+                "endpoint": self.api_cloud_guard_events,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询 CloudGuard 最近风控事件",
+            },
+            {
+                "path": "/webhook/delete-confirm",
+                "endpoint": self.api_webhook_delete_confirm,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "确认或拒绝 Emby Webhook 待删片任务",
             },
             {
                 "path": "/logs",
@@ -1192,44 +1424,71 @@ class MediaVaultBridge(_PluginBase):
         cloud_guard: Dict[str, Any] = {}
         play_health: Dict[str, Any] = {}
         audit_issues: Dict[str, Any] = {}
-        emby_mediainfo: Dict[str, Any] = {}
-        emby_thumbnail: Dict[str, Any] = {}
-        emby_intro_skip: Dict[str, Any] = {}
         orphan_status: Dict[str, Any] = {}
+        offline_routes: Dict[str, Any] = {}
+        offline_quota: Dict[str, Any] = {}
+        offline_tasks_data: Dict[str, Any] = {}
+        delete_confirms_data: Dict[str, Any] = {}
         suggested_path_pairs: List[Dict[str, Any]] = []
 
-        def _safe(label: str, fn):
+        def _safe(label: str, fn) -> Tuple[str, Any, Optional[str]]:
             try:
-                return fn()
+                return label, fn(), None
             except Exception as err:
-                errors.append(f"{label}: {err}")
-                return {}
+                return label, {}, f"{label}: {err}"
 
-        health = _safe("健康检查", client.health)
-        connected = bool(health.get("status") == "ok" or health.get("version"))
+        _, health, health_err = _safe("健康检查", client.health)
+        if health_err:
+            errors.append(health_err)
+        connected = bool(isinstance(health, dict) and (health.get("status") == "ok" or health.get("version")))
         if connected:
-            today_upload = _safe("今日上传", client.today_upload)
-            monitor_status = _safe("监控状态", client.monitor_status)
-            strm_stats = _safe("STRM统计", client.strm_stats)
-            strm_gen_status = _safe("STRM状态", client.strm_generate_status)
-            cleanup_scan_status = _safe("清理扫描状态", client.strm_cleanup_scan_status)
-            cd = _safe("云盘实例", client.cloud_drives)
+            default_storage = str(self._config.get("default_storage") or "115-default")
+            offline_storage = self._resolve_offline_storage()
+            tasks_map = {
+                "today_upload": ("今日上传", client.today_upload),
+                "monitor_status": ("监控状态", client.monitor_status),
+                "strm_stats": ("STRM统计", client.strm_stats),
+                "strm_gen_status": ("STRM状态", client.strm_generate_status),
+                "cleanup_scan_status": ("清理扫描状态", client.strm_cleanup_scan_status),
+                "cloud_drives": ("云盘实例", client.cloud_drives),
+                "cloud_guard": ("CloudGuard风控", client.cloud_guard_overview),
+                "play_health": ("播放健康", lambda: client.strm_play_health(days=7)),
+                "audit_issues": ("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True)),
+                "orphan_status": ("孤立索引", lambda: client.orphan_index_status(storage=default_storage)),
+                "monitor_config": ("监控规则", client.monitor_config),
+                "offline_routes": ("离线通道", client.offline_routes),
+                "offline_quota": ("离线配额", lambda: client.offline_quota(storage=offline_storage)),
+                "offline_tasks": ("离线任务", lambda: client.offline_tasks(storage=offline_storage, page=1)),
+                "delete_confirms": ("删片确认", client.webhook_delete_confirms),
+            }
+            fetched: Dict[str, Any] = {}
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                futures = {k: pool.submit(_safe, label, fn) for k, (label, fn) in tasks_map.items()}
+                for k, fut in futures.items():
+                    _, data_val, err_msg = fut.result()
+                    fetched[k] = data_val if isinstance(data_val, dict) else {}
+                    if err_msg:
+                        errors.append(err_msg)
+
+            today_upload = fetched.get("today_upload") or {}
+            monitor_status = fetched.get("monitor_status") or {}
+            strm_stats = fetched.get("strm_stats") or {}
+            strm_gen_status = fetched.get("strm_gen_status") or {}
+            cleanup_scan_status = fetched.get("cleanup_scan_status") or {}
+            cd = fetched.get("cloud_drives") or {}
             if isinstance(cd, dict):
                 drives = cd.get("instances") if isinstance(cd.get("instances"), list) else []
                 drives_summary = cd.get("summary") if isinstance(cd.get("summary"), dict) else {}
-            cloud_guard = _safe("CloudGuard风控", client.cloud_guard_overview)
-            play_health = _safe("播放健康", lambda: client.strm_play_health(days=7))
-            audit_issues = _safe("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True))
-            emby_mediainfo = _safe("Emby MediaInfo", client.emby_mediainfo_status)
-            emby_thumbnail = _safe("Emby 缩略图", client.emby_thumbnail_status)
-            emby_intro_skip = _safe("Emby 片头检测", client.emby_intro_skip_status)
-            orphan_status = _safe(
-                "孤立索引",
-                lambda: client.orphan_index_status(
-                    storage=str(self._config.get("default_storage") or "115-default")
-                ),
-            )
-            mc = _safe("监控规则", client.monitor_config)
+            cloud_guard = fetched.get("cloud_guard") or {}
+            play_health = fetched.get("play_health") or {}
+            audit_issues = fetched.get("audit_issues") or {}
+            orphan_status = fetched.get("orphan_status") or {}
+            offline_routes = fetched.get("offline_routes") or {}
+            offline_quota = fetched.get("offline_quota") or {}
+            offline_tasks_data = fetched.get("offline_tasks") or {}
+            delete_confirms_data = fetched.get("delete_confirms") or {}
+
+            mc = fetched.get("monitor_config") or {}
             seen_pairs = set()
             for rule in (mc.get("rules") if isinstance(mc, dict) else []) or []:
                 if not isinstance(rule, dict):
@@ -1251,13 +1510,22 @@ class MediaVaultBridge(_PluginBase):
                         "name": label,
                         "source_dir": cloud_dir,
                         "target_dir": strm_dir,
-                        "storage": str(rule.get("target_storage") or self._config.get("default_storage") or "115-default"),
+                        "storage": str(rule.get("target_storage") or default_storage),
                         "auto": True,
                     }
                 )
 
         guard_risk = extract_cloud_guard_risk(cloud_guard)
         audit_list = audit_issues.get("issues") if isinstance(audit_issues, dict) else []
+        offline_task_list = (
+            offline_tasks_data.get("tasks") if isinstance(offline_tasks_data.get("tasks"), list) else []
+        )
+        offline_counts = summarize_offline_tasks(offline_task_list)
+        delete_confirm_items = (
+            delete_confirms_data.get("items")
+            if isinstance(delete_confirms_data.get("items"), list)
+            else []
+        )
         return schemas.Response(
             success=True,
             data={
@@ -1282,13 +1550,19 @@ class MediaVaultBridge(_PluginBase):
                     "reasons": play_health.get("reasons") if isinstance(play_health, dict) else [],
                 },
                 "audit_unresolved_count": len(audit_list) if isinstance(audit_list, list) else 0,
-                "emby": {
-                    "mediainfo": emby_mediainfo.get("stats") if isinstance(emby_mediainfo, dict) else {},
-                    "mediainfo_job": emby_mediainfo.get("job") if isinstance(emby_mediainfo, dict) else {},
-                    "thumbnail": emby_thumbnail.get("stats") if isinstance(emby_thumbnail, dict) else {},
-                    "thumbnail_job": emby_thumbnail.get("job") if isinstance(emby_thumbnail, dict) else {},
-                    "intro_skip": emby_intro_skip.get("stats") if isinstance(emby_intro_skip, dict) else {},
-                    "intro_skip_job": emby_intro_skip.get("job") if isinstance(emby_intro_skip, dict) else {},
+                "delete_confirms_count": len(delete_confirm_items),
+                "offline_summary": {
+                    "storage": self._resolve_offline_storage(),
+                    "total": int(offline_tasks_data.get("total") or offline_counts["total"]),
+                    "active": offline_counts["active"],
+                    "finished": offline_counts["finished"],
+                    "failed": offline_counts["failed"],
+                    "quota_surplus": offline_quota.get("surplus"),
+                    "quota_count": offline_quota.get("count"),
+                    "quota_used": offline_quota.get("used"),
+                    "quota_max_size": offline_quota.get("max_size"),
+                    "routes": offline_routes.get("drives") if isinstance(offline_routes.get("drives"), list) else [],
+                    "bt_downloader": offline_routes.get("bt_downloader") if isinstance(offline_routes.get("bt_downloader"), dict) else {},
                 },
                 "orphan_status": orphan_status,
                 "suggested_path_pairs": suggested_path_pairs,
@@ -1425,22 +1699,18 @@ class MediaVaultBridge(_PluginBase):
         payload: Dict[str, Any] = Body(default_factory=dict),
         _: User = Depends(get_current_admin),
     ) -> schemas.Response:
-        """统一执行前端一键运维操作（监控同步、STRM、刮削、清理、Emby 后处理）。"""
+        """统一执行前端一键运维操作（STRM、刮削、清理与审计）。"""
         client = self._build_client()
         if not client.is_configured():
             return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
 
         action = str(payload.get("action") or "").strip()
         storage = str(payload.get("storage") or self._config.get("default_storage") or "115-default")
-        emby_slug = str(payload.get("server_slug") or self._config.get("default_emby_slug") or "emby-default")
         source_dir = str(payload.get("source_dir") or "").strip()
         target_dir = str(payload.get("target_dir") or "").strip()
 
         try:
-            if action == "monitor_sync":
-                res = client.trigger_monitor_sync(rule_idx=-1, full=bool(payload.get("full", False)))
-                label = "目录监控同步"
-            elif action == "strm_generate":
+            if action == "strm_generate":
                 if not source_dir:
                     rules = self._mapping_rules()
                     if rules:
@@ -1448,6 +1718,15 @@ class MediaVaultBridge(_PluginBase):
                         target_dir = target_dir or rules[0].mv_strm_prefix
                 if not source_dir:
                     return schemas.Response(success=False, message="请填写云盘源目录或先配置路径映射")
+                monitor_cfg = self._get_cached_monitor_config(client=client, ttl_seconds=60.0)
+                move_rule = find_cloud_move_source_rule(source_dir, monitor_cfg)
+                if move_rule:
+                    msg = (
+                        f"目录 {source_dir} 已配置 MediaVault 自动移动整理至 {move_rule['target_dir'] or '目标库'}，"
+                        f"直接生成 STRM 会产生重复与死链，已自动拦截（请对 {move_rule['target_dir'] or '/media'} 执行）"
+                    )
+                    self._append_log("manual_action", "warning", "拦截中转目录 STRM 生成", msg)
+                    return schemas.Response(success=False, message=msg)
                 res = client.strm_generate(
                     source_dir=source_dir,
                     target_dir=target_dir,
@@ -1466,24 +1745,6 @@ class MediaVaultBridge(_PluginBase):
             elif action == "orphan_scan":
                 res = client.orphan_index_scan(storage=storage, path=source_dir)
                 label = "网盘孤立索引扫描"
-            elif action == "emby_mediainfo":
-                res = client.emby_mediainfo_run(scope=str(payload.get("scope") or "missing"))
-                label = "Emby MediaInfo 提取"
-            elif action == "emby_mediainfo_retry":
-                res = client.emby_mediainfo_retry()
-                label = "Emby MediaInfo 失败重试"
-            elif action == "emby_mediainfo_stop":
-                res = client.emby_mediainfo_stop()
-                label = "停止 Emby MediaInfo 提取"
-            elif action == "emby_thumbnail":
-                res = client.emby_thumbnail_run(scope=str(payload.get("scope") or "missing"))
-                label = "Emby 缩略图生成"
-            elif action == "emby_thumbnail_retry":
-                res = client.emby_thumbnail_retry()
-                label = "Emby 缩略图失败重试"
-            elif action == "emby_thumbnail_stop":
-                res = client.emby_thumbnail_stop()
-                label = "停止 Emby 缩略图生成"
             elif action == "clear_115_attempts":
                 ur = self._config.get("upload_retry") or {}
                 attempts_dir = str(
@@ -1491,12 +1752,6 @@ class MediaVaultBridge(_PluginBase):
                 )
                 res = client.clear_offline115_attempts(attempts_dir=attempts_dir)
                 label = f"清理 115 尝试锁（已删除 {res.get('deleted', 0)} 个 JSON）"
-            elif action == "emby_intro_skip":
-                res = client.emby_intro_skip_detect(server_slug=emby_slug, only_missing=True)
-                label = "Emby 片头片尾检测"
-            elif action == "emby_intro_skip_cancel":
-                res = client.emby_intro_skip_cancel()
-                label = "取消 Emby 片头片尾检测"
             elif action == "strm_audit_scan":
                 res = client.strm_audit_scan()
                 label = "STRM 健康审计扫描"
@@ -1524,14 +1779,41 @@ class MediaVaultBridge(_PluginBase):
         except Exception as err:
             return schemas.Response(success=False, message=str(err))
 
+    def api_share_browse(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """浏览 115 分享链接内部目录文件列表。"""
+        share_code = str(payload.get("share_code") or "").strip()
+        if not share_code:
+            return schemas.Response(success=False, message="缺少 share_code 参数")
+        storage = str(payload.get("storage") or self._config.get("default_storage") or "115-default")
+        try:
+            data = self._build_client().share_browse(
+                share_code=share_code,
+                receive_code=str(payload.get("receive_code") or "").strip(),
+                cid=str(payload.get("cid") or "").strip(),
+                storage=storage,
+                offset=int(payload.get("offset") or 0),
+                limit=min(500, max(1, int(payload.get("limit") or 200))),
+            )
+            raw_list = data.get("list") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            if not isinstance(raw_list, list):
+                raw_list = []
+            return schemas.Response(success=True, data={"items": raw_list, "raw": data})
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
     def api_share_receive(
         self,
         payload: Dict[str, Any] = Body(default_factory=dict),
         _: User = Depends(get_current_admin),
     ) -> schemas.Response:
-        """执行 115 分享链接转存。"""
+        """执行 115 分享链接转存（支持整链或按 file_ids 勾选转存，及可选联动 STRM）。"""
         share_url = str(payload.get("share_url") or "").strip()
-        if not share_url:
+        share_code = str(payload.get("share_code") or "").strip()
+        if not share_url and not share_code:
             return schemas.Response(success=False, message="请输入 115 分享链接")
         st = self._config.get("share_transfer") or {}
         storage = str(payload.get("storage") or self._config.get("default_storage") or "115-default")
@@ -1541,20 +1823,41 @@ class MediaVaultBridge(_PluginBase):
             else st.get("default_target_path") or ""
         ).strip()
         receive_code = str(payload.get("receive_code") or "").strip()
+        raw_fids = payload.get("file_ids")
+        file_ids = [str(x) for x in raw_fids if x] if isinstance(raw_fids, list) else None
+        trigger_strm = (
+            bool(payload.get("trigger_strm_after"))
+            if "trigger_strm_after" in payload
+            else bool(st.get("trigger_strm_after", False))
+        )
         try:
-            data = self._build_client().share_receive(
+            client = self._build_client()
+            data = client.share_receive(
                 share_url=share_url,
+                share_code=share_code,
                 target_path=target_path,
                 storage=storage,
                 receive_code=receive_code,
+                file_ids=file_ids,
             )
+            post_done: List[str] = []
+            if trigger_strm and target_path:
+                post_done = self._trigger_cloud_dir_post_actions(
+                    client=client,
+                    cloud_dir=target_path,
+                    storage=storage,
+                    trigger_strm=True,
+                    trigger_scrape=False,
+                    source_label="分享转存",
+                )
+            note = f"（已联动：{'、'.join(post_done)}）" if post_done else ""
             self._append_log(
                 "share_transfer",
                 "success",
-                "前端转存 115 分享链接成功",
-                f"{share_url} -> {target_path or '默认目录'}",
+                f"前端转存 115 分享链接成功{note}",
+                f"{share_url or share_code} -> {target_path or '默认目录'}",
             )
-            return schemas.Response(success=True, message="已提交 115 分享转存", data=data)
+            return schemas.Response(success=True, message=f"已提交 115 分享转存{note}", data=data)
         except Exception as err:
             self._append_log("share_transfer", "error", "前端转存 115 分享链接失败", str(err))
             return schemas.Response(success=False, message=str(err))
@@ -1573,6 +1876,256 @@ class MediaVaultBridge(_PluginBase):
             data = client.share_records(page=page, page_size=page_size)
             return schemas.Response(success=True, data=data)
         except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_share_delete_record(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """删除单条 115 分享转存历史记录。"""
+        record_id = payload.get("id")
+        if record_id is None or str(record_id).strip() == "":
+            return schemas.Response(success=False, message="缺少记录 ID")
+        try:
+            res = self._build_client().share_delete_record(record_id)
+            return schemas.Response(success=True, message="已删除该转存记录", data=res)
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    # ── 离线下载 REST API ─────────────────────────────────────────────────────
+
+    def api_offline_overview(
+        self,
+        storage: str = "",
+        page: int = 1,
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """聚合指定云盘的离线通道、配额、BT 桥接状态与任务列表。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
+        target_storage = self._resolve_offline_storage(storage)
+        errors: List[str] = []
+
+        def _safe_call(label: str, fn) -> Tuple[Any, Optional[str]]:
+            try:
+                return fn(), None
+            except Exception as err:
+                return {}, f"{label}: {err}"
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_routes = pool.submit(_safe_call, "离线通道", client.offline_routes)
+            f_tasks = pool.submit(_safe_call, "离线任务", lambda: client.offline_tasks(storage=target_storage, page=page))
+            f_quota = pool.submit(_safe_call, "离线配额", lambda: client.offline_quota(storage=target_storage))
+            f_share_drives = pool.submit(_safe_call, "分享网盘", client.share_drives)
+
+            routes_data, err1 = f_routes.result()
+            tasks_data, err2 = f_tasks.result()
+            quota_data, err3 = f_quota.result()
+            share_drives_data, err4 = f_share_drives.result()
+
+        for msg in (err1, err2, err3, err4):
+            if msg:
+                errors.append(msg)
+
+        route_drives = (
+            routes_data.get("drives") if isinstance(routes_data, dict) and isinstance(routes_data.get("drives"), list) else []
+        )
+        current_drive = next((d for d in route_drives if isinstance(d, dict) and d.get("slug") == target_storage), None)
+        if current_drive is None and route_drives:
+            current_drive = next((d for d in route_drives if isinstance(d, dict) and d.get("is_default")), route_drives[0])
+            if isinstance(current_drive, dict) and current_drive.get("slug") and not storage:
+                target_storage = str(current_drive["slug"])
+
+        tasks_list = (
+            tasks_data.get("tasks") if isinstance(tasks_data, dict) and isinstance(tasks_data.get("tasks"), list) else []
+        )
+        summary = summarize_offline_tasks(tasks_list)
+        return schemas.Response(
+            success=True,
+            data={
+                "storage": target_storage,
+                "route": (current_drive or {}).get("route") or "native",
+                "drive_type": (current_drive or {}).get("type") or "115",
+                "default_path": (
+                    (self._config.get("offline_download") or {}).get("default_target_path")
+                    or (current_drive or {}).get("cloud_download_default_path")
+                    or ""
+                ),
+                "routes": route_drives,
+                "bt_downloader": routes_data.get("bt_downloader") if isinstance(routes_data, dict) else {},
+                "share_drives": (
+                    share_drives_data.get("drives")
+                    if isinstance(share_drives_data, dict) and isinstance(share_drives_data.get("drives"), list)
+                    else []
+                ),
+                "quota": quota_data if isinstance(quota_data, dict) else {},
+                "tasks": tasks_list,
+                "total": int(tasks_data.get("total") or summary["total"]) if isinstance(tasks_data, dict) else summary["total"],
+                "page": int(tasks_data.get("page") or page) if isinstance(tasks_data, dict) else page,
+                "page_count": int(tasks_data.get("page_count") or 1) if isinstance(tasks_data, dict) else 1,
+                "summary": summary,
+                "errors": errors,
+            },
+        )
+
+    def api_offline_add(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """从网页端提交离线下载链接（自动提取磁力/电驴/HTTP/FTP/迅雷链接）。"""
+        raw_urls = str(payload.get("urls") or "").strip()
+        if not raw_urls:
+            return schemas.Response(success=False, message="请粘贴至少一条磁力、电驴或直链下载地址")
+        try:
+            del_after = (
+                bool(payload.get("delete_after_upload"))
+                if "delete_after_upload" in payload and payload.get("delete_after_upload") is not None
+                else None
+            )
+            info = self._submit_offline_urls(
+                raw_text=raw_urls,
+                wp_path=str(payload.get("wp_path") or "").strip(),
+                storage=str(payload.get("storage") or "").strip(),
+                delete_after_upload=del_after,
+                source="web",
+                include_http=True,
+            )
+            return schemas.Response(
+                success=True,
+                message=f"已提交 {info['count']} 条离线下载任务",
+                data=info,
+            )
+        except Exception as err:
+            self._append_log("offline_download", "error", "前端提交离线下载失败", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    def api_offline_delete(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """删除单条离线下载任务，可选同步删除已下载源文件。"""
+        info_hash = str(payload.get("info_hash") or "").strip()
+        if not info_hash:
+            return schemas.Response(success=False, message="缺少任务 info_hash")
+        storage = self._resolve_offline_storage(str(payload.get("storage") or ""))
+        del_source = (
+            bool(payload.get("del_source_file"))
+            if "del_source_file" in payload and payload.get("del_source_file") is not None
+            else (True if info_hash.startswith("bt:") else None)
+        )
+        try:
+            res = self._build_client().offline_delete(
+                info_hash=info_hash,
+                del_source_file=del_source,
+                storage=storage,
+            )
+            tracker = self._get_offline_tracker()
+            if info_hash.lower() in tracker:
+                tracker.pop(info_hash.lower(), None)
+                self._save_offline_tracker(tracker)
+            self._append_log(
+                "offline_download",
+                "success",
+                "删除离线下载任务",
+                f"hash={info_hash[:16]} storage={storage} del_source={bool(del_source)}",
+            )
+            return schemas.Response(success=True, message="已删除离线下载任务", data=res)
+        except Exception as err:
+            self._append_log("offline_download", "error", "删除离线任务失败", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    def api_offline_clear(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """按清理策略 flag 批量清空离线任务列表。"""
+        storage = self._resolve_offline_storage(str(payload.get("storage") or ""))
+        try:
+            flag = int(payload.get("flag", 0))
+        except (TypeError, ValueError):
+            return schemas.Response(success=False, message="无效的清理模式 flag")
+        flag_labels = {
+            0: "已完成",
+            1: "全部",
+            2: "已失败",
+            3: "进行中",
+            4: "已完成+删源",
+            5: "全部+删源",
+        }
+        try:
+            res = self._build_client().offline_clear(flag=flag, storage=storage)
+            if flag in (1, 5):
+                self._save_offline_tracker({})
+            label = flag_labels.get(flag, f"flag={flag}")
+            self._append_log("offline_download", "warning", f"批量清理离线任务（{label}）", f"storage={storage}")
+            return schemas.Response(success=True, message=f"已清理离线任务（{label}）", data=res)
+        except Exception as err:
+            self._append_log("offline_download", "error", "批量清理离线任务失败", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    # ── CloudGuard 恢复与 Webhook 删片确认 ────────────────────────────────────
+
+    def api_cloud_guard_resume(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """手动解除指定云盘的 CloudGuard 熔断保护。"""
+        slug = str(payload.get("slug") or self._config.get("default_storage") or "115-default").strip()
+        if not slug:
+            return schemas.Response(success=False, message="缺少云盘实例标识")
+        try:
+            res = self._build_client().cloud_guard_resume(slug=slug)
+            self.save_data("cloud_guard_alerted", False)
+            self._append_log("cloud_guard", "success", f"手动解除云盘风控熔断（{slug}）", "")
+            return schemas.Response(success=True, message=f"已解除 {slug} 的风控熔断", data=res)
+        except Exception as err:
+            self._append_log("cloud_guard", "error", f"解除风控熔断失败（{slug}）", str(err))
+            return schemas.Response(success=False, message=str(err))
+
+    def api_cloud_guard_events(
+        self,
+        limit: int = 20,
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """获取 CloudGuard 最近风控与限流事件。"""
+        client = self._build_client()
+        if not client.is_configured():
+            return schemas.Response(success=True, data={"items": []})
+        try:
+            data = client.cloud_guard_events(limit=min(100, max(1, int(limit or 20))))
+            items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            return schemas.Response(success=True, data={"items": items or []})
+        except Exception as err:
+            return schemas.Response(success=False, message=str(err))
+
+    def api_webhook_delete_confirm(
+        self,
+        payload: Dict[str, Any] = Body(default_factory=dict),
+        _: User = Depends(get_current_admin),
+    ) -> schemas.Response:
+        """确认或拒绝 Emby Webhook 触发的待确认删片项。"""
+        token = str(payload.get("token") or "").strip()
+        action = str(payload.get("action") or "confirm").strip()
+        file_id = str(payload.get("file_id") or "").strip()
+        if not token:
+            return schemas.Response(success=False, message="缺少确认 token")
+        try:
+            client = self._build_client()
+            if action == "reject":
+                res = client.webhook_delete_reject(token=token)
+                self._append_log("webhook_delete", "success", "已拒绝 Emby 待确认删片", f"token={token[:12]}")
+                return schemas.Response(success=True, message="已拒绝该删片请求", data=res)
+            res = client.webhook_delete_confirm(token=token, file_id=file_id)
+            self._append_log("webhook_delete", "warning", "已确认执行 Emby 删片", f"token={token[:12]}")
+            return schemas.Response(success=True, message="已确认执行删片", data=res)
+        except Exception as err:
+            self._append_log("webhook_delete", "error", f"处理待确认删片失败({action})", str(err))
             return schemas.Response(success=False, message=str(err))
 
     def api_browse_dir(
@@ -1743,6 +2296,7 @@ class MediaVaultBridge(_PluginBase):
         play_health = _safe("播放健康", lambda: client.strm_play_health(days=days))
         audit = _safe("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True))
         gen_status = _safe("STRM生成状态", client.strm_generate_status)
+        del_confirms = _safe("删片确认", client.webhook_delete_confirms)
 
         return schemas.Response(
             success=True,
@@ -1752,6 +2306,7 @@ class MediaVaultBridge(_PluginBase):
                 "play_health": play_health if isinstance(play_health, dict) else {},
                 "audit_issues": (audit.get("issues") if isinstance(audit, dict) else []) or [],
                 "strm_gen_status": gen_status if isinstance(gen_status, dict) else {},
+                "delete_confirms": (del_confirms.get("items") if isinstance(del_confirms, dict) else []) or [],
             },
         )
 
@@ -1820,25 +2375,6 @@ class MediaVaultBridge(_PluginBase):
             res = client.strm_audit_resolve(issue_id=issue_id)
             self._append_log("strm_audit", "success", f"标记 STRM 审计问题 {issue_id} 已解决", "")
             return schemas.Response(success=True, message="已标记为已解决", data=res)
-        except Exception as err:
-            return schemas.Response(success=False, message=str(err))
-
-    def api_emby_failures(
-        self,
-        kind: str = "mediainfo",
-        _: User = Depends(get_current_admin),
-    ) -> schemas.Response:
-        """查询 Emby MediaInfo 或缩略图失败明细列表。"""
-        client = self._build_client()
-        if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 MediaVault 地址与 API Key")
-        try:
-            if kind == "thumbnail":
-                data = client.emby_thumbnail_failures()
-            else:
-                data = client.emby_mediainfo_failures()
-            items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            return schemas.Response(success=True, data={"kind": kind, "items": items or []})
         except Exception as err:
             return schemas.Response(success=False, message=str(err))
 

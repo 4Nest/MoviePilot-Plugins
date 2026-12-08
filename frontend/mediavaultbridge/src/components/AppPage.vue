@@ -1,23 +1,28 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import CloudInboxPanel from './CloudInboxPanel.vue'
 import Config from './Config.vue'
 import MvDirPickerDialog from './MvDirPickerDialog.vue'
 import {
   type AuditIssueItem,
   type BridgeLogItem,
   type CleanupInvalidItem,
+  type CloudGuardEventItem,
   type CloudGuardOverview,
+  type DeleteConfirmItem,
   type DriveInstance,
   type FailedUploadEvent,
   type HostToast,
   type MonitorQueueItem,
+  type OfflineSummary,
   type PlayHealthItem,
   type QuickPathPair,
   formatBytes,
   formatNumber,
+  formatTimeShort,
 } from '../types'
 
-type ActiveTab = 'overview' | 'queue_failed' | 'strm_health' | 'share' | 'logs'
+type ActiveTab = 'overview' | 'cloud_inbox' | 'upload_guard' | 'strm_health' | 'logs'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -32,31 +37,27 @@ const loading = ref(false)
 const actionBusy = ref('')
 const overview = ref<Record<string, any>>({})
 const config = ref<Record<string, any>>({})
+const inboxRef = ref<InstanceType<typeof CloudInboxPanel> | null>(null)
 
-// 实时队列与失败重试
+// 实时队列、失败重试与 CloudGuard 事件
 const queueItems = ref<MonitorQueueItem[]>([])
 const queueCounts = reactive({ queued: 0, processing: 0 })
 const failedEvents = ref<FailedUploadEvent[]>([])
 const clearQueueConfirm = ref(false)
+const guardEventsOpen = ref(false)
+const guardEventsLoading = ref(false)
+const guardEvents = ref<CloudGuardEventItem[]>([])
 
-// STRM 体检与清理闭环
+// STRM 体检、清理与待确认删片
 const cleanupStatus = ref<Record<string, any>>({})
 const playHealthItems = ref<PlayHealthItem[]>([])
 const auditIssues = ref<AuditIssueItem[]>([])
+const deleteConfirms = ref<DeleteConfirmItem[]>([])
 const selectedCleanupIds = ref<string[]>([])
 const selectedPlayHealthKeys = ref<string[]>([])
 const cleanupConfirmDialog = ref(false)
 
-// Emby 失败明细弹窗
-const embyFailureDialog = reactive({
-  open: false,
-  kind: 'mediainfo' as 'mediainfo' | 'thumbnail',
-  loading: false,
-  items: [] as any[],
-})
-
-// 分享转存与日志
-const shareRecords = ref<any[]>([])
+// 日志与设置弹窗
 const logs = ref<BridgeLogItem[]>([])
 const logKeyword = ref('')
 const logCategory = ref('all')
@@ -98,15 +99,6 @@ function handleDirPicked(payload: { path: string; storage?: string }) {
   dirPicker.onPicked?.(payload)
 }
 
-const shareForm = reactive({
-  share_url: '',
-  receive_code: '',
-  target_path: '',
-  parsing: false,
-  receiving: false,
-  parsed: null as Record<string, any> | null,
-})
-
 const quickForm = reactive({
   source_dir: '',
   target_dir: '',
@@ -138,12 +130,14 @@ const monitorStatus = computed(() => overview.value?.monitor_status || {})
 const strmStats = computed(() => overview.value?.strm_stats || {})
 const strmGenStatus = computed(() => overview.value?.strm_gen_status || {})
 const orphanStatus = computed(() => overview.value?.orphan_status || {})
+const offlineSummary = computed<OfflineSummary>(() => overview.value?.offline_summary || {})
 const drives = computed<DriveInstance[]>(() => (Array.isArray(overview.value?.drives) ? overview.value.drives : []))
 const primaryDrive = computed<DriveInstance | null>(() => drives.value.find(d => d.is_default) || drives.value[0] || null)
 const drivesSummary = computed(() => overview.value?.drives_summary || {})
 const cloudGuard = computed<CloudGuardOverview>(() => overview.value?.cloud_guard || {})
 const guardRisk = computed(() => cloudGuard.value?.risk || { at_risk: false, paused_drives: 0, risk_drives: 0, reasons: [] })
 const primaryGuardDrive = computed(() => (cloudGuard.value?.drives || [])[0] || null)
+const mvExternalUrl = computed(() => String(config.value?.mv_url || '').trim())
 
 const driveUsagePercent = computed(() => {
   const fromSummary = Number(drivesSummary.value?.usage_percent)
@@ -158,6 +152,8 @@ const driveUsagePercent = computed(() => {
 const activeUploads = computed<any[]>(() =>
   Array.isArray(monitorStatus.value?.active_uploads) ? monitorStatus.value.active_uploads : [],
 )
+
+const offlineBadgeCount = computed(() => Number(offlineSummary.value?.active || 0))
 
 const queueBadgeCount = computed(() => {
   const q = Number(monitorStatus.value?.queued ?? queueCounts.queued ?? 0)
@@ -179,7 +175,8 @@ const strmHealthBadgeCount = computed(() => {
       ?? 0,
   )
   const audit = Number(overview.value?.audit_unresolved_count ?? auditIssues.value.length ?? 0)
-  return ph + inv + audit
+  const delCnt = Number(overview.value?.delete_confirms_count ?? deleteConfirms.value.length ?? 0)
+  return ph + inv + audit + delCnt
 })
 
 const runningJobs = computed(() => {
@@ -210,31 +207,6 @@ const runningJobs = computed(() => {
       title: '网盘孤立索引扫描中',
       detail: orphanStatus.value.message || orphanStatus.value.stage || '正在比对索引...',
       progress: p > 0 ? Math.min(100, p) : null,
-    })
-  }
-  const emby = overview.value?.emby || {}
-  if (emby.mediainfo_job?.running) {
-    jobs.push({
-      key: 'emby_mi',
-      title: 'Emby MediaInfo 提取中',
-      detail: emby.mediainfo_job.message || `已处理 ${emby.mediainfo_job.processed ?? 0} / ${emby.mediainfo_job.total ?? 0}`,
-      progress: emby.mediainfo_job.total ? Math.round(((emby.mediainfo_job.processed || 0) / emby.mediainfo_job.total) * 100) : null,
-    })
-  }
-  if (emby.thumbnail_job?.running) {
-    jobs.push({
-      key: 'emby_thumb',
-      title: 'Emby 缩略图生成中',
-      detail: emby.thumbnail_job.message || `已处理 ${emby.thumbnail_job.processed ?? 0} / ${emby.thumbnail_job.total ?? 0}`,
-      progress: emby.thumbnail_job.total ? Math.round(((emby.thumbnail_job.processed || 0) / emby.thumbnail_job.total) * 100) : null,
-    })
-  }
-  if (emby.intro_skip_job?.running || emby.intro_skip_job?.active) {
-    jobs.push({
-      key: 'emby_intro',
-      title: 'Emby 片头片尾检测中',
-      detail: emby.intro_skip_job.message || emby.intro_skip_job.current || '检测任务运行中',
-      progress: null,
     })
   }
   return jobs
@@ -298,7 +270,7 @@ function syncPolling() {
       await loadOverview(true)
       if (activeTab.value === 'strm_health') {
         await loadStrmHealth(true)
-      } else if (activeTab.value === 'queue_failed') {
+      } else if (activeTab.value === 'upload_guard') {
         await loadQueue(true)
       }
     }, 3500)
@@ -314,12 +286,10 @@ watch(
 )
 
 watch(activeTab, tab => {
-  if (tab === 'queue_failed') {
+  if (tab === 'upload_guard') {
     Promise.all([loadQueue(true), loadFailedUploads(true)])
   } else if (tab === 'strm_health') {
     loadStrmHealth(true)
-  } else if (tab === 'share') {
-    loadShareRecords()
   } else if (tab === 'logs') {
     loadLogs()
   }
@@ -420,9 +390,6 @@ async function loadOverview(silent = false) {
             quickForm.target_dir = res.data.config.path_mappings[0].mv_strm_prefix || ''
           }
         }
-        if (!shareForm.target_path && res.data.config.share_transfer?.default_target_path) {
-          shareForm.target_path = res.data.config.share_transfer.default_target_path
-        }
       }
       syncPolling()
     }
@@ -473,6 +440,7 @@ async function loadStrmHealth(silent = false) {
       cleanupStatus.value = res.data.cleanup || {}
       playHealthItems.value = Array.isArray(res.data.play_health?.items) ? res.data.play_health.items : []
       auditIssues.value = Array.isArray(res.data.audit_issues) ? res.data.audit_issues : []
+      deleteConfirms.value = Array.isArray(res.data.delete_confirms) ? res.data.delete_confirms : []
       if (res.data.strm_gen_status) {
         overview.value = { ...overview.value, strm_gen_status: res.data.strm_gen_status }
       }
@@ -482,18 +450,6 @@ async function loadStrmHealth(silent = false) {
     if (!silent) notify(err?.message || '获取 STRM 体检数据失败', 'error')
   } finally {
     if (!silent) loading.value = false
-  }
-}
-
-async function loadShareRecords() {
-  if (!props.api?.get || !isConfigured.value) return
-  try {
-    const res: any = await props.api.get(`plugin/${props.pluginId}/share/records`)
-    if (res?.success && res.data) {
-      shareRecords.value = res.data.items || res.data.records || []
-    }
-  } catch {
-    // 忽略次要记录加载失败
   }
 }
 
@@ -509,16 +465,68 @@ async function loadLogs() {
   }
 }
 
+async function toggleGuardEvents() {
+  guardEventsOpen.value = !guardEventsOpen.value
+  if (guardEventsOpen.value && !guardEvents.value.length) {
+    guardEventsLoading.value = true
+    try {
+      const res: any = await props.api.get(`plugin/${props.pluginId}/cloud-guard/events?limit=20`)
+      if (res?.success && res.data) {
+        guardEvents.value = Array.isArray(res.data.items) ? res.data.items : []
+      }
+    } catch (err: any) {
+      notify(err?.message || '加载风控事件失败', 'error')
+    } finally {
+      guardEventsLoading.value = false
+    }
+  }
+}
+
+async function resumeCloudGuard(slug?: string) {
+  const target = slug || primaryGuardDrive.value?.slug || config.value?.default_storage || '115-default'
+  actionBusy.value = `resume_${target}`
+  try {
+    const res: any = await props.api.post(`plugin/${props.pluginId}/cloud-guard/resume`, { slug: target })
+    if (res?.success) {
+      notify(res.message || '已解除风控熔断', 'success')
+      await Promise.all([loadOverview(true), loadQueue(true), loadLogs()])
+    } else {
+      notify(res?.message || '解除熔断失败', 'error')
+    }
+  } catch (err: any) {
+    notify(err?.message || '解除熔断异常', 'error')
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
+async function handleDeleteConfirm(item: DeleteConfirmItem, action: 'confirm' | 'reject') {
+  actionBusy.value = `del_confirm_${action}_${item.token}`
+  try {
+    const res: any = await props.api.post(`plugin/${props.pluginId}/webhook/delete-confirm`, {
+      token: item.token,
+      file_id: item.file_id || '',
+      action,
+    })
+    if (res?.success) {
+      notify(res.message || '操作已执行', 'success')
+      await Promise.all([loadStrmHealth(true), loadOverview(true), loadLogs()])
+    } else {
+      notify(res?.message || '处理失败', 'error')
+    }
+  } catch (err: any) {
+    notify(err?.message || '请求异常', 'error')
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
 async function refreshAll() {
   await loadOverview(false)
   if (!isConfigured.value) return
-  await Promise.all([
-    loadQueue(true),
-    loadFailedUploads(true),
-    loadStrmHealth(true),
-    loadShareRecords(),
-    loadLogs(),
-  ])
+  const tasks: Promise<any>[] = [loadQueue(true), loadFailedUploads(true), loadStrmHealth(true), loadLogs()]
+  if (inboxRef.value) tasks.push(inboxRef.value.refresh())
+  await Promise.all(tasks)
 }
 
 // ── 实时队列与失败重试操作 ────────────────────────────────────────────────────
@@ -674,7 +682,41 @@ async function resolveAuditIssue(id: string) {
   }
 }
 
-// ── 运维动作与 Emby 失败明细 ──────────────────────────────────────────────────
+// ── 运维动作与跨 Tab 联动 ────────────────────────────────────────────────────
+
+function resolveStrmDirForCloud(cloudDir: string): string {
+  const clean = cloudDir.replace(/\/+$/, '')
+  const matchedPair = allPathPairs.value.find(
+    p => p.source_dir && (clean === p.source_dir || clean.startsWith(`${p.source_dir}/`)),
+  )
+  if (matchedPair?.target_dir) {
+    const rel = clean.slice(matchedPair.source_dir.length).replace(/^\/+/, '')
+    return rel ? `${matchedPair.target_dir.replace(/\/+$/, '')}/${rel}` : matchedPair.target_dir
+  }
+  const mappings = Array.isArray(config.value?.path_mappings) ? config.value.path_mappings : []
+  for (const m of mappings) {
+    const cp = String(m?.mv_cloud_prefix || '').replace(/\/+$/, '')
+    const sp = String(m?.mv_strm_prefix || '').replace(/\/+$/, '')
+    if (cp && sp && (clean === cp || clean.startsWith(`${cp}/`))) {
+      const rel = clean.slice(cp.length).replace(/^\/+/, '')
+      return rel ? `${sp}/${rel}` : sp
+    }
+  }
+  return quickForm.target_dir || ''
+}
+
+async function handleInboxTriggerStrm(payload: { source_dir: string; storage: string }) {
+  const targetDir = resolveStrmDirForCloud(payload.source_dir)
+  quickForm.source_dir = payload.source_dir
+  if (targetDir) quickForm.target_dir = targetDir
+  quickForm.storage = payload.storage
+  selectedPairId.value = ''
+  await triggerAction('strm_generate', {
+    source_dir: payload.source_dir,
+    target_dir: targetDir,
+    storage: payload.storage,
+  })
+}
 
 async function triggerAction(action: string, extra: Record<string, any> = {}) {
   actionBusy.value = action
@@ -696,77 +738,6 @@ async function triggerAction(action: string, extra: Record<string, any> = {}) {
     notify(err?.message || '触发操作异常', 'error')
   } finally {
     actionBusy.value = ''
-  }
-}
-
-async function openEmbyFailures(kind: 'mediainfo' | 'thumbnail') {
-  embyFailureDialog.kind = kind
-  embyFailureDialog.open = true
-  embyFailureDialog.loading = true
-  embyFailureDialog.items = []
-  try {
-    const res: any = await props.api.get(`plugin/${props.pluginId}/emby/failures?kind=${kind}`)
-    if (res?.success && res.data) {
-      embyFailureDialog.items = Array.isArray(res.data.items) ? res.data.items : []
-    }
-  } catch (err: any) {
-    notify(err?.message || '加载失败明细异常', 'error')
-  } finally {
-    embyFailureDialog.loading = false
-  }
-}
-
-// ── 分享转存与日志 ────────────────────────────────────────────────────────────
-
-async function parseShare() {
-  if (!shareForm.share_url.trim()) {
-    notify('请输入 115 分享链接', 'warning')
-    return
-  }
-  shareForm.parsing = true
-  shareForm.parsed = null
-  try {
-    const res: any = await props.api.post(`plugin/${props.pluginId}/share/parse`, {
-      share_url: shareForm.share_url.trim(),
-    })
-    if (res?.success) {
-      shareForm.parsed = res.data || {}
-      notify('分享链接解析成功', 'success')
-    } else {
-      notify(res?.message || '解析失败', 'error')
-    }
-  } catch (err: any) {
-    notify(err?.message || '解析请求异常', 'error')
-  } finally {
-    shareForm.parsing = false
-  }
-}
-
-async function receiveShare() {
-  if (!shareForm.share_url.trim()) {
-    notify('请输入 115 分享链接', 'warning')
-    return
-  }
-  shareForm.receiving = true
-  try {
-    const res: any = await props.api.post(`plugin/${props.pluginId}/share/receive`, {
-      share_url: shareForm.share_url.trim(),
-      receive_code: shareForm.receive_code.trim(),
-      target_path: shareForm.target_path.trim(),
-    })
-    if (res?.success) {
-      notify(res.message || '已提交转存', 'success')
-      shareForm.share_url = ''
-      shareForm.receive_code = ''
-      shareForm.parsed = null
-      await Promise.all([loadShareRecords(), loadLogs()])
-    } else {
-      notify(res?.message || '转存失败', 'error')
-    }
-  } catch (err: any) {
-    notify(err?.message || '转存请求异常', 'error')
-  } finally {
-    shareForm.receiving = false
   }
 }
 
@@ -800,15 +771,17 @@ async function handleSaveConfig(newCfg: Record<string, any>) {
 
 function logCategoryLabel(cat: string): string {
   const map: Record<string, string> = {
+    offline_download: '离线下载',
+    share_transfer: '分享转存',
     upload_retry: '上传重试',
     cloud_guard: '风控护盾',
     queue_action: '队列控制',
     transfer_hook: '入库联动',
-    delete_hook: '删片联动',
+    webhook_delete: '删片确认',
+    delete_hook: '删片确认',
     strm_cleanup: 'STRM清理',
     strm_health: 'STRM体检',
     strm_audit: 'STRM审计',
-    share_transfer: '分享转存',
     manual_action: '手动运维',
   }
   return map[cat] || cat
@@ -845,13 +818,22 @@ onBeforeUnmount(() => {
               风控告警
             </VChip>
           </div>
-          <div class="mv-subtitle">
-            整理历史 STRM 桥接 · 115 上传队列与风控护盾 · STRM 体检清理闭环 · Emby 增强后处理
-          </div>
+          <div class="mv-subtitle">115 离线转存 · 上传护盾 · STRM 运维</div>
         </div>
       </div>
 
       <div class="mv-header__actions">
+        <VBtn
+          v-if="mvExternalUrl"
+          size="small"
+          variant="text"
+          prepend-icon="mdi-open-in-new"
+          :href="mvExternalUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          打开 MV
+        </VBtn>
         <VBtn size="small" variant="text" prepend-icon="mdi-refresh" :loading="loading" @click="refreshAll">
           刷新
         </VBtn>
@@ -868,14 +850,14 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 未配置引导空态 -->
-    <div v-if="!isConfigured" class="mv-card mv-guide-card">
+    <div v-if="!isConfigured" class="mv-card">
       <div class="mv-empty-box ma-0">
         <span class="mv-icon-badge mv-icon-badge--lg">
           <VIcon icon="mdi-link-variant" size="20" />
         </span>
         <div class="mv-section-title">尚未连接 MediaVault 实例</div>
-        <div class="mv-subtitle text-center" style="max-width: 440px">
-          填入 MediaVault 服务地址与 API Key 后，即可启用整理历史 `[STRM]` 路径展示、115 上传队列监控、STRM 体检清理与可视化目录选配。
+        <div class="mv-subtitle text-center" style="max-width: 400px">
+          填入 MediaVault 服务地址与 API Key 后即可启用离线下载、上传护盾与 STRM 联动。
         </div>
         <VBtn
           size="small"
@@ -891,7 +873,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
-      <!-- Neo 凹槽分段导航 -->
+      <!-- 5 段高内聚凹槽导航 -->
       <div class="mv-pills" role="tablist">
         <button
           type="button"
@@ -901,19 +883,31 @@ onBeforeUnmount(() => {
           :class="{ 'is-active': activeTab === 'overview' }"
           @click="activeTab = 'overview'"
         >
-          <VIcon icon="mdi-server" size="15" />
+          <VIcon icon="mdi-view-dashboard-outline" size="15" />
           总览与运维
         </button>
         <button
           type="button"
           role="tab"
-          :aria-selected="activeTab === 'queue_failed'"
+          :aria-selected="activeTab === 'cloud_inbox'"
           class="mv-pill"
-          :class="{ 'is-active': activeTab === 'queue_failed' }"
-          @click="activeTab = 'queue_failed'"
+          :class="{ 'is-active': activeTab === 'cloud_inbox' }"
+          @click="activeTab = 'cloud_inbox'"
         >
-          <VIcon icon="mdi-restart" size="15" />
-          队列与重试
+          <VIcon icon="mdi-cloud-download-outline" size="15" />
+          离线与转存
+          <span v-if="offlineBadgeCount" class="mv-pill__badge mv-pill__badge--info">{{ offlineBadgeCount }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'upload_guard'"
+          class="mv-pill"
+          :class="{ 'is-active': activeTab === 'upload_guard' }"
+          @click="activeTab = 'upload_guard'"
+        >
+          <VIcon icon="mdi-shield-check-outline" size="15" />
+          上传与护盾
           <span v-if="queueBadgeCount" class="mv-pill__badge">{{ queueBadgeCount }}</span>
         </button>
         <button
@@ -925,21 +919,10 @@ onBeforeUnmount(() => {
           @click="activeTab = 'strm_health'"
         >
           <VIcon icon="mdi-pulse" size="15" />
-          STRM 体检与清理
+          STRM 体检
           <span v-if="strmHealthBadgeCount" class="mv-pill__badge mv-pill__badge--warn">
             {{ strmHealthBadgeCount }}
           </span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'share'"
-          class="mv-pill"
-          :class="{ 'is-active': activeTab === 'share' }"
-          @click="activeTab = 'share'"
-        >
-          <VIcon icon="mdi-share-variant" size="15" />
-          115 分享转存
         </button>
         <button
           type="button"
@@ -974,11 +957,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Tab 1: 总览与运维 -->
+      <!-- ══════════════ Tab 1: 总览与运维 ══════════════ -->
       <template v-if="activeTab === 'overview'">
         <VRow dense class="mv-stats-grid">
           <VCol cols="12" sm="6" md="3">
-            <div class="mv-card mv-stat-card">
+            <div class="mv-card mv-stat-card mv-stat-card--clickable" @click="activeTab = 'upload_guard'">
               <div class="mv-stat-card__head">
                 <span class="mv-card__label">今日 115 上传</span>
                 <span class="mv-icon-badge mv-icon-badge--sm">
@@ -993,15 +976,11 @@ onBeforeUnmount(() => {
           </VCol>
 
           <VCol cols="12" sm="6" md="3">
-            <div class="mv-card mv-stat-card">
+            <div class="mv-card mv-stat-card mv-stat-card--clickable" @click="activeTab = 'cloud_inbox'">
               <div class="mv-stat-card__head">
-                <span class="mv-card__label">115 空间与风控</span>
-                <VChip
-                  size="x-small"
-                  variant="tonal"
-                  :color="guardRisk.at_risk ? 'error' : 'success'"
-                >
-                  {{ guardRisk.at_risk ? '风控告警' : '健康' }}
+                <span class="mv-card__label">115 空间与配额</span>
+                <VChip size="x-small" variant="tonal" :color="guardRisk.at_risk ? 'error' : 'success'">
+                  {{ guardRisk.at_risk ? '风控' : '健康' }}
                 </VChip>
               </div>
               <div class="mv-card__value mv-tabular">
@@ -1017,7 +996,10 @@ onBeforeUnmount(() => {
                 class="mt-2 mb-1"
               />
               <div class="mv-card__meta mv-tabular">
-                <template v-if="primaryGuardDrive">
+                <template v-if="offlineSummary.quota_count">
+                  离线余量 {{ formatNumber(offlineSummary.quota_surplus) }} / {{ formatNumber(offlineSummary.quota_count) }}
+                </template>
+                <template v-else-if="primaryGuardDrive">
                   24h 请求 {{ formatNumber(primaryGuardDrive.requests_24h) }} · 限流 {{ primaryGuardDrive.rate_limit_24h ?? 0 }}
                 </template>
                 <template v-else>
@@ -1047,30 +1029,33 @@ onBeforeUnmount(() => {
           </VCol>
 
           <VCol cols="12" sm="6" md="3">
-            <div class="mv-card mv-stat-card mv-stat-card--clickable" @click="activeTab = 'queue_failed'">
+            <div class="mv-card mv-stat-card mv-stat-card--clickable" @click="activeTab = 'upload_guard'">
               <div class="mv-stat-card__head">
-                <span class="mv-card__label">实时队列与失败项</span>
-                <span class="mv-icon-badge mv-icon-badge--sm" :class="failedEvents.length ? 'mv-icon-badge--error' : 'mv-icon-badge--success'">
+                <span class="mv-card__label">队列与离线任务</span>
+                <span
+                  class="mv-icon-badge mv-icon-badge--sm"
+                  :class="failedEvents.length ? 'mv-icon-badge--error' : 'mv-icon-badge--success'"
+                >
                   <VIcon icon="mdi-restart" size="14" />
                 </span>
               </div>
               <div class="mv-card__value mv-tabular" :class="failedEvents.length ? 'text-error' : ''">
                 {{ failedEvents.length }}
-                <span class="mv-card__unit">失败</span>
+                <span class="mv-card__unit">失败上传</span>
               </div>
               <div class="mv-card__meta mv-tabular">
-                排队 {{ monitorStatus.queued ?? queueCounts.queued }} · 上传中 {{ monitorStatus.uploading_count ?? activeUploads.length }}
+                排队 {{ monitorStatus.queued ?? queueCounts.queued }} · 离线进行中 {{ offlineSummary.active ?? 0 }}
               </div>
             </div>
           </VCol>
         </VRow>
 
-        <!-- 目录级快捷运维 -->
+        <!-- 目录级快捷运维（L1 卡片 + 无框 L3 胶囊与瓷砖） -->
         <div class="mv-card mt-3">
           <div class="mv-ops-head">
             <div>
               <div class="mv-section-title">目录级快捷运维</div>
-              <div class="mv-subtitle">一键切换常用路径对（自动同步 MediaVault 启用规则），或通过目录选择器点选目标目录</div>
+              <div class="mv-subtitle">自动同步 MediaVault 启用规则，点选即可执行增量运维</div>
             </div>
             <VBtn size="small" variant="tonal" color="primary" prepend-icon="mdi-plus" @click="openSavePairDialog">
               存为常用
@@ -1109,7 +1094,7 @@ onBeforeUnmount(() => {
             <VCol cols="12" md="6">
               <VTextField
                 v-model="quickForm.source_dir"
-                label="云盘源目录（115 网盘路径）"
+                label="云盘源目录"
                 placeholder="/media"
                 variant="outlined"
                 density="compact"
@@ -1121,7 +1106,7 @@ onBeforeUnmount(() => {
                     icon="mdi-cloud-outline"
                     size="x-small"
                     variant="text"
-                    title="浏览选择 115 网盘目录"
+                    title="浏览 115 云盘目录"
                     @click.stop="
                       openDirPicker('cloud', quickForm.source_dir || '/', quickForm.storage, '选择 115 云盘源目录', res => {
                         quickForm.source_dir = res.path
@@ -1136,7 +1121,7 @@ onBeforeUnmount(() => {
             <VCol cols="12" md="6">
               <VTextField
                 v-model="quickForm.target_dir"
-                label="STRM 目标目录（MediaVault 本地路径）"
+                label="STRM 目标目录"
                 placeholder="/media/strm"
                 variant="outlined"
                 density="compact"
@@ -1148,7 +1133,7 @@ onBeforeUnmount(() => {
                     icon="mdi-folder-outline"
                     size="x-small"
                     variant="text"
-                    title="浏览选择本地 STRM 目录"
+                    title="浏览本地 STRM 目录"
                     @click.stop="
                       openDirPicker('local', quickForm.target_dir || '/', quickForm.storage, '选择 STRM 目标目录', res => {
                         quickForm.target_dir = res.path
@@ -1175,11 +1160,11 @@ onBeforeUnmount(() => {
               "
             >
               <div class="mv-tile__icon mv-icon-badge">
-                <VIcon icon="mdi-folder-outline" size="17" />
+                <VIcon icon="mdi-folder-sync-outline" size="17" />
               </div>
               <div class="mv-tile__body">
                 <div class="mv-tile__title">{{ actionBusy === 'strm_generate' ? '启动中...' : '增量生成 STRM' }}</div>
-                <div class="mv-tile__desc">按当前云盘目录增量生成 STRM 并实时跟踪进度</div>
+                <div class="mv-tile__desc">按所选目录增量生成并跟踪进度</div>
               </div>
             </button>
 
@@ -1194,7 +1179,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="mv-tile__body">
                 <div class="mv-tile__title">{{ actionBusy === 'scrape' ? '刮削中...' : '目录刮削' }}</div>
-                <div class="mv-tile__desc">补齐当前 STRM 目录的元数据与图片</div>
+                <div class="mv-tile__desc">补齐 STRM 目录元数据与图片</div>
               </div>
             </button>
 
@@ -1215,7 +1200,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="mv-tile__body">
                 <div class="mv-tile__title">{{ actionBusy === 'cleanup_scan' ? '扫描中...' : '失效 STRM 扫描' }}</div>
-                <div class="mv-tile__desc">比对云盘与 STRM 目录，完成后在体检页勾选清理</div>
+                <div class="mv-tile__desc">扫描后在「STRM 体检」复核清理</div>
               </div>
             </button>
 
@@ -1231,241 +1216,104 @@ onBeforeUnmount(() => {
               <div class="mv-tile__body">
                 <div class="mv-tile__title">{{ actionBusy === 'orphan_scan' ? '扫描中...' : '孤立索引扫描' }}</div>
                 <div class="mv-tile__desc">
-                  {{ orphanStatus.message && orphanStatus.stage !== 'idle' ? orphanStatus.message : '排查当前云盘目录中的孤立记录' }}
+                  {{ orphanStatus.message && orphanStatus.stage !== 'idle' ? orphanStatus.message : '排查云盘目录中的孤立索引' }}
                 </div>
               </div>
             </button>
           </div>
         </div>
-
-        <!-- 全局监控维护 + Emby 增强后处理 -->
-        <VRow dense class="mt-3">
-          <VCol cols="12" md="5">
-            <div class="mv-card mv-card--full">
-              <div class="mv-ops-head">
-                <div>
-                  <div class="mv-section-title">监控与 115 维护</div>
-                  <div class="mv-subtitle">
-                    监控服务：{{ monitorStatus.running ? `运行中 (${monitorStatus.active_rules ?? 0} 条启用规则)` : '已停止' }}
-                  </div>
-                </div>
-                <VChip size="x-small" variant="tonal" :color="monitorStatus.running ? 'success' : 'default'">
-                  {{ monitorStatus.running ? '运行中' : '空闲' }}
-                </VChip>
-              </div>
-
-              <div class="mv-action-grid mt-3">
-                <VBtn
-                  size="small"
-                  variant="flat"
-                  color="primary"
-                  prepend-icon="mdi-play"
-                  :loading="actionBusy === 'monitor_sync'"
-                  @click="triggerAction('monitor_sync')"
-                >
-                  监控增量同步
-                </VBtn>
-                <VBtn
-                  size="small"
-                  variant="tonal"
-                  prepend-icon="mdi-broom"
-                  :loading="actionBusy === 'clear_115_attempts'"
-                  @click="triggerAction('clear_115_attempts')"
-                >
-                  清理 115 尝试锁 (.json)
-                </VBtn>
-                <VBtn
-                  size="small"
-                  variant="tonal"
-                  prepend-icon="mdi-pulse"
-                  :loading="actionBusy === 'strm_audit_scan'"
-                  @click="triggerAction('strm_audit_scan')"
-                >
-                  STRM 健康审计
-                </VBtn>
-              </div>
-            </div>
-          </VCol>
-
-          <VCol cols="12" md="7">
-            <div class="mv-card mv-card--full">
-              <div class="mv-section-title">Emby 增强后处理</div>
-              <div class="mv-subtitle">支持增量触发、运行中一键停止及查看失败明细</div>
-
-              <div class="mv-emby-list mt-3">
-                <!-- MediaInfo -->
-                <div class="mv-emby-row">
-                  <div class="mv-emby-row__info">
-                    <VIcon icon="mdi-filmstrip" size="16" color="primary" />
-                    <span class="font-weight-medium">MediaInfo 提取</span>
-                    <span class="text-caption text-medium-emphasis mv-tabular">
-                      已备 {{ overview.emby?.mediainfo?.backed_up ?? 0 }} · 待补 {{ overview.emby?.mediainfo?.pending ?? 0 }}
-                    </span>
-                  </div>
-                  <div class="d-flex align-center ga-1 flex-wrap">
-                    <VBtn
-                      v-if="overview.emby?.mediainfo_job?.running"
-                      size="x-small"
-                      variant="tonal"
-                      color="error"
-                      prepend-icon="mdi-stop"
-                      :loading="actionBusy === 'emby_mediainfo_stop'"
-                      @click="triggerAction('emby_mediainfo_stop')"
-                    >
-                      停止
-                    </VBtn>
-                    <VBtn
-                      v-else
-                      size="x-small"
-                      variant="tonal"
-                      color="primary"
-                      prepend-icon="mdi-play"
-                      :loading="actionBusy === 'emby_mediainfo'"
-                      @click="triggerAction('emby_mediainfo')"
-                    >
-                      提取缺失
-                    </VBtn>
-                    <VBtn
-                      size="x-small"
-                      variant="text"
-                      :loading="actionBusy === 'emby_mediainfo_retry'"
-                      @click="triggerAction('emby_mediainfo_retry')"
-                    >
-                      重试失败
-                    </VBtn>
-                    <VBtn
-                      v-if="(overview.emby?.mediainfo?.failed ?? 0) > 0"
-                      size="x-small"
-                      variant="text"
-                      color="error"
-                      @click="openEmbyFailures('mediainfo')"
-                    >
-                      失败({{ overview.emby?.mediainfo?.failed }})
-                    </VBtn>
-                  </div>
-                </div>
-
-                <!-- 缩略图 -->
-                <div class="mv-emby-row">
-                  <div class="mv-emby-row__info">
-                    <VIcon icon="mdi-image" size="16" color="primary" />
-                    <span class="font-weight-medium">缩略图生成</span>
-                    <span class="text-caption text-medium-emphasis mv-tabular">
-                      已完成 {{ overview.emby?.thumbnail?.done ?? 0 }} · 待补 {{ overview.emby?.thumbnail?.pending ?? 0 }}
-                    </span>
-                  </div>
-                  <div class="d-flex align-center ga-1 flex-wrap">
-                    <VBtn
-                      v-if="overview.emby?.thumbnail_job?.running"
-                      size="x-small"
-                      variant="tonal"
-                      color="error"
-                      prepend-icon="mdi-stop"
-                      :loading="actionBusy === 'emby_thumbnail_stop'"
-                      @click="triggerAction('emby_thumbnail_stop')"
-                    >
-                      停止
-                    </VBtn>
-                    <VBtn
-                      v-else
-                      size="x-small"
-                      variant="tonal"
-                      color="primary"
-                      prepend-icon="mdi-play"
-                      :loading="actionBusy === 'emby_thumbnail'"
-                      @click="triggerAction('emby_thumbnail')"
-                    >
-                      生成缺失
-                    </VBtn>
-                    <VBtn
-                      size="x-small"
-                      variant="text"
-                      :loading="actionBusy === 'emby_thumbnail_retry'"
-                      @click="triggerAction('emby_thumbnail_retry')"
-                    >
-                      重试失败
-                    </VBtn>
-                    <VBtn
-                      v-if="(overview.emby?.thumbnail?.failed ?? 0) > 0"
-                      size="x-small"
-                      variant="text"
-                      color="error"
-                      @click="openEmbyFailures('thumbnail')"
-                    >
-                      失败({{ overview.emby?.thumbnail?.failed }})
-                    </VBtn>
-                  </div>
-                </div>
-
-                <!-- 片头片尾 -->
-                <div class="mv-emby-row">
-                  <div class="mv-emby-row__info">
-                    <VIcon icon="mdi-tune" size="16" color="primary" />
-                    <span class="font-weight-medium">片头片尾检测</span>
-                    <span class="text-caption text-medium-emphasis mv-tabular">
-                      已检测 {{ overview.emby?.intro_skip?.detected ?? 0 }} · 剧集 {{ overview.emby?.intro_skip?.series ?? 0 }}
-                    </span>
-                  </div>
-                  <div class="d-flex align-center ga-1 flex-wrap">
-                    <VBtn
-                      v-if="overview.emby?.intro_skip_job?.running || overview.emby?.intro_skip_job?.active"
-                      size="x-small"
-                      variant="tonal"
-                      color="error"
-                      prepend-icon="mdi-stop"
-                      :loading="actionBusy === 'emby_intro_skip_cancel'"
-                      @click="triggerAction('emby_intro_skip_cancel')"
-                    >
-                      取消
-                    </VBtn>
-                    <VBtn
-                      v-else
-                      size="x-small"
-                      variant="tonal"
-                      color="primary"
-                      prepend-icon="mdi-play"
-                      :loading="actionBusy === 'emby_intro_skip'"
-                      @click="triggerAction('emby_intro_skip')"
-                    >
-                      检测缺失
-                    </VBtn>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </VCol>
-        </VRow>
       </template>
 
-      <!-- Tab 2: 上传队列与失败重试 -->
-      <template v-else-if="activeTab === 'queue_failed'">
+      <!-- ══════════════ Tab 2: 离线与转存 ══════════════ -->
+      <template v-else-if="activeTab === 'cloud_inbox'">
+        <CloudInboxPanel
+          ref="inboxRef"
+          :api="props.api"
+          :plugin-id="props.pluginId"
+          :config="config"
+          :drives="drives"
+          :path-pairs="allPathPairs"
+          :guard-at-risk="Boolean(guardRisk.at_risk)"
+          @notify="notify"
+          @pick-dir="p => openDirPicker(p.mode, p.path, p.storage, p.title, p.onPicked)"
+          @trigger-strm="handleInboxTriggerStrm"
+          @updated="loadOverview(true)"
+        />
+      </template>
+
+      <!-- ══════════════ Tab 3: 上传与护盾 ══════════════ -->
+      <template v-else-if="activeTab === 'upload_guard'">
         <!-- CloudGuard 风控状态栏 -->
         <div class="mv-card mb-3" :class="{ 'mv-card--danger': guardRisk.at_risk }">
           <div class="mv-ops-head">
-            <div class="d-flex align-center ga-2">
-              <span class="mv-icon-badge mv-icon-badge--sm" :class="guardRisk.at_risk ? 'mv-icon-badge--error' : 'mv-icon-badge--success'">
+            <div class="d-flex align-center ga-2 min-w-0">
+              <span
+                class="mv-icon-badge mv-icon-badge--sm"
+                :class="guardRisk.at_risk ? 'mv-icon-badge--error' : 'mv-icon-badge--success'"
+              >
                 <VIcon :icon="guardRisk.at_risk ? 'mdi-shield-alert-outline' : 'mdi-shield-check'" size="15" />
               </span>
-              <div>
+              <div class="min-w-0">
                 <div class="mv-section-title">
-                  {{ guardRisk.at_risk ? 'CloudGuard 检测到风控/熔断，自动重试已暂停' : 'CloudGuard 风控护盾正常' }}
+                  {{ guardRisk.at_risk ? 'CloudGuard 风控熔断中，自动重试已暂停' : 'CloudGuard 风控护盾正常' }}
                 </div>
                 <div class="mv-subtitle mv-tabular">
                   <template v-if="guardRisk.at_risk && guardRisk.reasons?.length">
                     {{ guardRisk.reasons.join('；') }}
                   </template>
                   <template v-else-if="primaryGuardDrive">
-                    {{ primaryGuardDrive.name }} · QPS 上限 {{ primaryGuardDrive.qps_limit ?? '-' }} · 24h 请求
+                    {{ primaryGuardDrive.name }} · QPS {{ primaryGuardDrive.qps_limit ?? '-' }} · 24h 请求
                     {{ formatNumber(primaryGuardDrive.requests_24h) }} · 错误 {{ primaryGuardDrive.errors_24h ?? 0 }} · 限流
                     {{ primaryGuardDrive.rate_limit_24h ?? 0 }}
                   </template>
-                  <template v-else>所有云盘实例运行正常，自动巡检重试策略处于就绪状态</template>
+                  <template v-else>所有云盘实例状态平稳</template>
                 </div>
               </div>
             </div>
-            <VChip size="x-small" variant="tonal" :color="guardRisk.at_risk ? 'error' : 'success'">
-              {{ guardRisk.at_risk ? `熔断 ${guardRisk.paused_drives} / 风险 ${guardRisk.risk_drives}` : '运行正常' }}
-            </VChip>
+            <div class="d-flex align-center ga-2 flex-wrap">
+              <VBtn
+                v-if="guardRisk.at_risk || primaryGuardDrive?.breaker_active"
+                size="x-small"
+                variant="flat"
+                color="warning"
+                prepend-icon="mdi-restore"
+                :loading="actionBusy.startsWith('resume_')"
+                @click="resumeCloudGuard(primaryGuardDrive?.slug)"
+              >
+                解除熔断
+              </VBtn>
+              <VBtn
+                size="x-small"
+                variant="text"
+                :append-icon="guardEventsOpen ? 'mdi-chevron-up' : 'mdi-chevron-down'"
+                @click="toggleGuardEvents"
+              >
+                风控事件
+              </VBtn>
+              <VChip size="x-small" variant="tonal" :color="guardRisk.at_risk ? 'error' : 'success'">
+                {{ guardRisk.at_risk ? `熔断 ${guardRisk.paused_drives} / 风险 ${guardRisk.risk_drives}` : '正常' }}
+              </VChip>
+            </div>
+          </div>
+
+          <div v-if="guardEventsOpen" class="mv-well mt-3">
+            <div v-if="guardEventsLoading" class="d-flex justify-center py-3">
+              <VProgressCircular indeterminate size="18" width="2" color="primary" />
+            </div>
+            <div v-else-if="!guardEvents.length" class="text-caption text-medium-emphasis text-center py-2">
+              近期无风控或限流事件
+            </div>
+            <div v-else class="mv-list-group">
+              <div v-for="(ev, idx) in guardEvents.slice(0, 15)" :key="ev.id || idx" class="mv-list-row">
+                <div class="d-flex align-center justify-space-between ga-2">
+                  <span class="text-body-2 font-weight-medium">{{ ev.message || ev.event_type || '风控事件' }}</span>
+                  <span class="text-caption text-medium-emphasis mv-tabular">
+                    {{ formatTimeShort(ev.time || ev.created_at) }}
+                  </span>
+                </div>
+                <div v-if="ev.detail" class="text-caption text-medium-emphasis mt-1">{{ ev.detail }}</div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1479,10 +1327,10 @@ onBeforeUnmount(() => {
                   排队 {{ queueCounts.queued }} / 处理中 {{ queueCounts.processing }}
                 </VChip>
               </div>
-              <div class="mv-subtitle">可对等待延迟中的入库文件一键「跳过延迟」立即触发上传，或取消异常项</div>
+              <div class="mv-subtitle">等待稳定中的文件可跳过延迟立即上传</div>
             </div>
             <div class="d-flex flex-wrap ga-2">
-              <VBtn size="small" variant="text" prepend-icon="mdi-refresh" @click="loadQueue(false)">刷新队列</VBtn>
+              <VBtn size="small" variant="text" prepend-icon="mdi-refresh" @click="loadQueue(false)">刷新</VBtn>
               <VBtn
                 v-if="queueItems.length"
                 size="small"
@@ -1552,31 +1400,33 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="mv-mobile-only pa-3">
-              <div v-for="(item, idx) in queueItems" :key="String(item.id ?? item.file_path ?? idx)" class="mv-mobile-item">
-                <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                  <span class="font-weight-medium text-body-2 text-truncate">{{ item.file_name || item.file_path }}</span>
-                  <VChip size="x-small" variant="tonal" color="info">{{ item.status || '排队中' }}</VChip>
-                </div>
-                <div class="text-caption text-medium-emphasis mv-mono mb-2">{{ item.file_path || item.dest_path }}</div>
-                <div class="d-flex ga-2 justify-end">
-                  <VBtn
-                    v-if="item.file_path"
-                    size="x-small"
-                    variant="tonal"
-                    color="primary"
-                    @click="runQueueAction('skip_delay', { file_path: item.file_path })"
-                  >
-                    跳过延迟
-                  </VBtn>
-                  <VBtn
-                    v-if="item.id !== undefined"
-                    size="x-small"
-                    variant="text"
-                    color="error"
-                    @click="runQueueAction('cancel', { id: item.id, source: item.source || '' })"
-                  >
-                    取消
-                  </VBtn>
+              <div class="mv-list-group">
+                <div v-for="(item, idx) in queueItems" :key="String(item.id ?? item.file_path ?? idx)" class="mv-list-row">
+                  <div class="d-flex align-center justify-space-between ga-2 mb-1">
+                    <span class="font-weight-medium text-body-2 text-truncate min-w-0">{{ item.file_name || item.file_path }}</span>
+                    <VChip size="x-small" variant="tonal" color="info" class="flex-shrink-0">{{ item.status || '排队中' }}</VChip>
+                  </div>
+                  <div class="text-caption text-medium-emphasis mv-mono mb-2">{{ item.file_path || item.dest_path }}</div>
+                  <div class="d-flex ga-2 justify-end">
+                    <VBtn
+                      v-if="item.file_path"
+                      size="x-small"
+                      variant="tonal"
+                      color="primary"
+                      @click="runQueueAction('skip_delay', { file_path: item.file_path })"
+                    >
+                      跳过延迟
+                    </VBtn>
+                    <VBtn
+                      v-if="item.id !== undefined"
+                      size="x-small"
+                      variant="text"
+                      color="error"
+                      @click="runQueueAction('cancel', { id: item.id, source: item.source || '' })"
+                    >
+                      取消
+                    </VBtn>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1589,7 +1439,7 @@ onBeforeUnmount(() => {
             <div>
               <div class="mv-section-title">115 上传失败重试队列</div>
               <div class="mv-subtitle">
-                自动区分常规可重试、清锁可重传与需人工核对项（当前可重试 {{ retryableEvents.length }} · 需核对 {{ manualConfirmEvents.length }}）
+                可重试 {{ retryableEvents.length }} · 需人工核对 {{ manualConfirmEvents.length }}
               </div>
             </div>
             <div class="d-flex flex-wrap ga-2">
@@ -1600,7 +1450,7 @@ onBeforeUnmount(() => {
                 :loading="actionBusy === 'clear_115_attempts'"
                 @click="triggerAction('clear_115_attempts')"
               >
-                清理 115 锁文件
+                清理锁文件
               </VBtn>
               <VBtn
                 size="small"
@@ -1678,24 +1528,27 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="mv-mobile-only pa-3">
-              <div v-for="ev in failedEvents" :key="ev.id" class="mv-mobile-item">
-                <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                  <span class="font-weight-medium text-body-2 text-truncate">#{{ ev.id }} {{ ev.file_name || '-' }}</span>
-                  <VChip
-                    size="x-small"
-                    variant="tonal"
-                    :color="ev.retry_category === 'retryable' ? 'success' : ev.retry_category === 'clear_lock_retry' ? 'info' : 'warning'"
-                  >
-                    {{ ev.retry_category === 'retryable' ? '可重试' : ev.retry_category === 'clear_lock_retry' ? '清锁重传' : '需核对' }}
-                  </VChip>
-                </div>
-                <div class="text-caption text-error mb-1">{{ ev.error || ev.message || '-' }}</div>
-                <div class="text-caption text-medium-emphasis mv-mono mb-2">{{ ev.dest_path || ev.file_path }}</div>
-                <div class="d-flex align-center justify-space-between">
-                  <span class="text-caption text-medium-emphasis mv-tabular">自动重试 {{ ev.auto_attempts }} 次</span>
-                  <div class="d-flex ga-1">
-                    <VBtn size="x-small" variant="text" @click="retrySingle(ev, false, false)">普通重试</VBtn>
-                    <VBtn size="x-small" variant="tonal" color="primary" @click="retrySingle(ev, true, true)">清锁重传</VBtn>
+              <div class="mv-list-group">
+                <div v-for="ev in failedEvents" :key="ev.id" class="mv-list-row">
+                  <div class="d-flex align-center justify-space-between ga-2 mb-1">
+                    <span class="font-weight-medium text-body-2 text-truncate min-w-0">#{{ ev.id }} {{ ev.file_name || '-' }}</span>
+                    <VChip
+                      size="x-small"
+                      variant="tonal"
+                      class="flex-shrink-0"
+                      :color="ev.retry_category === 'retryable' ? 'success' : ev.retry_category === 'clear_lock_retry' ? 'info' : 'warning'"
+                    >
+                      {{ ev.retry_category === 'retryable' ? '可重试' : ev.retry_category === 'clear_lock_retry' ? '清锁重传' : '需核对' }}
+                    </VChip>
+                  </div>
+                  <div class="text-caption text-error mb-1">{{ ev.error || ev.message || '-' }}</div>
+                  <div class="text-caption text-medium-emphasis mv-mono mb-2">{{ ev.dest_path || ev.file_path }}</div>
+                  <div class="d-flex align-center justify-space-between">
+                    <span class="text-caption text-medium-emphasis mv-tabular">自动重试 {{ ev.auto_attempts }} 次</span>
+                    <div class="d-flex ga-1">
+                      <VBtn size="x-small" variant="text" @click="retrySingle(ev, false, false)">普通重试</VBtn>
+                      <VBtn size="x-small" variant="tonal" color="primary" @click="retrySingle(ev, true, true)">清锁重传</VBtn>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1704,8 +1557,54 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- Tab 3: STRM 体检与清理闭环 -->
+      <!-- ══════════════ Tab 4: STRM 体检 ══════════════ -->
       <template v-else-if="activeTab === 'strm_health'">
+        <!-- Emby Webhook 待确认删片（仅存在时露出） -->
+        <div v-if="deleteConfirms.length" class="mv-table-card mb-3">
+          <div class="mv-table-head">
+            <div>
+              <div class="mv-section-title">
+                Emby 待确认删片
+                <VChip size="x-small" variant="tonal" color="error" class="ml-1">
+                  {{ deleteConfirms.length }}
+                </VChip>
+              </div>
+              <div class="mv-subtitle">来自 MediaVault Webhook 的删片二次确认队列</div>
+            </div>
+          </div>
+          <div class="pa-3">
+            <div class="mv-list-group">
+              <div v-for="item in deleteConfirms" :key="item.token" class="mv-health-row">
+                <div class="min-w-0 flex-grow-1">
+                  <div class="font-weight-medium text-body-2">{{ item.title || item.name || item.path || item.token }}</div>
+                  <div v-if="item.cloud_path || item.path" class="text-caption text-medium-emphasis mv-mono mt-1">
+                    {{ item.cloud_path || item.path }}
+                  </div>
+                </div>
+                <div class="d-flex align-center ga-1 flex-shrink-0">
+                  <VBtn
+                    size="x-small"
+                    variant="tonal"
+                    color="error"
+                    :loading="actionBusy === `del_confirm_confirm_${item.token}`"
+                    @click="handleDeleteConfirm(item, 'confirm')"
+                  >
+                    确认删片
+                  </VBtn>
+                  <VBtn
+                    size="x-small"
+                    variant="text"
+                    :loading="actionBusy === `del_confirm_reject_${item.token}`"
+                    @click="handleDeleteConfirm(item, 'reject')"
+                  >
+                    拒绝
+                  </VBtn>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 区块 A: 播放健康异常 -->
         <div class="mv-table-card mb-3">
           <div class="mv-table-head">
@@ -1716,15 +1615,10 @@ onBeforeUnmount(() => {
                   {{ playHealthItems.length }} 项
                 </VChip>
               </div>
-              <div class="mv-subtitle">展示播放失败或路径失效的 STRM，支持批量一键重建或标记已处理</div>
+              <div class="mv-subtitle">播放失败或路径失效的 STRM，支持勾选一键重建</div>
             </div>
             <div class="d-flex flex-wrap ga-2">
-              <VBtn
-                v-if="playHealthItems.length"
-                size="small"
-                variant="text"
-                @click="toggleAllPlayHealth"
-              >
+              <VBtn v-if="playHealthItems.length" size="small" variant="text" @click="toggleAllPlayHealth">
                 {{ selectedPlayHealthKeys.length === playHealthItems.length ? '取消全选' : '全选' }}
               </VBtn>
               <VBtn
@@ -1745,7 +1639,7 @@ onBeforeUnmount(() => {
                 :loading="actionBusy === 'ph_regenerate_batch'"
                 @click="runPlayHealthAction(selectedPlayHealthKeys, 'regenerate')"
               >
-                批量重建 STRM ({{ selectedPlayHealthKeys.length }})
+                批量重建 ({{ selectedPlayHealthKeys.length }})
               </VBtn>
             </div>
           </div>
@@ -1755,63 +1649,61 @@ onBeforeUnmount(() => {
             <div>近期无 STRM 播放健康异常</div>
           </div>
 
-          <div v-else class="pa-3 mv-health-list">
-            <div v-for="item in playHealthItems" :key="item.key" class="mv-health-row">
-              <div class="d-flex align-start ga-2 min-w-0 flex-grow-1">
-                <VCheckboxBtn
-                  :model-value="selectedPlayHealthKeys.includes(item.key)"
-                  density="compact"
-                  color="primary"
-                  @update:model-value="
-                    val => {
-                      if (val) selectedPlayHealthKeys = [...selectedPlayHealthKeys, item.key]
-                      else selectedPlayHealthKeys = selectedPlayHealthKeys.filter(k => k !== item.key)
-                    }
-                  "
-                />
-                <div class="min-w-0 flex-grow-1">
-                  <div class="d-flex align-center flex-wrap ga-2">
-                    <span class="font-weight-medium text-body-2">{{ item.media_name || item.key }}</span>
-                    <VChip size="x-small" variant="tonal" color="warning">
-                      {{ item.reason_label || item.reason || '播放异常' }}
-                    </VChip>
-                    <span class="text-caption text-medium-emphasis mv-tabular">
-                      失败 {{ item.failures ?? 1 }} 次 · {{ item.last_client || '-' }}
-                    </span>
-                  </div>
-                  <div v-if="item.cloud_path" class="text-caption text-medium-emphasis mv-mono mt-1">
-                    云盘：{{ item.cloud_path }}
-                  </div>
-                  <div v-if="item.hint" class="text-caption text-medium-emphasis mt-1">
-                    {{ item.hint }}
+          <div v-else class="pa-3">
+            <div class="mv-list-group">
+              <div v-for="item in playHealthItems" :key="item.key" class="mv-health-row">
+                <div class="d-flex align-start ga-2 min-w-0 flex-grow-1">
+                  <VCheckboxBtn
+                    :model-value="selectedPlayHealthKeys.includes(item.key)"
+                    density="compact"
+                    color="primary"
+                    @update:model-value="
+                      val => {
+                        if (val) selectedPlayHealthKeys = [...selectedPlayHealthKeys, item.key]
+                        else selectedPlayHealthKeys = selectedPlayHealthKeys.filter(k => k !== item.key)
+                      }
+                    "
+                  />
+                  <div class="min-w-0 flex-grow-1">
+                    <div class="d-flex align-center flex-wrap ga-2">
+                      <span class="font-weight-medium text-body-2">{{ item.media_name || item.key }}</span>
+                      <VChip size="x-small" variant="tonal" color="warning">
+                        {{ item.reason_label || item.reason || '播放异常' }}
+                      </VChip>
+                      <span class="text-caption text-medium-emphasis mv-tabular">
+                        失败 {{ item.failures ?? 1 }} 次 · {{ item.last_client || '-' }}
+                      </span>
+                    </div>
+                    <div v-if="item.cloud_path" class="text-caption text-medium-emphasis mv-mono mt-1">
+                      云盘：{{ item.cloud_path }}
+                    </div>
+                    <div v-if="item.hint" class="text-caption text-medium-emphasis mt-1">
+                      {{ item.hint }}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div class="d-flex align-center ga-1 flex-shrink-0">
-                <VBtn
-                  size="x-small"
-                  variant="tonal"
-                  color="primary"
-                  :loading="actionBusy === `ph_regenerate_${item.key}`"
-                  @click="runPlayHealthAction([item.key], 'regenerate')"
-                >
-                  重建
-                </VBtn>
-                <VBtn
-                  size="x-small"
-                  variant="text"
-                  :loading="actionBusy === `ph_handle_${item.key}`"
-                  @click="runPlayHealthAction([item.key], 'handle')"
-                >
-                  已处理
-                </VBtn>
-                <VBtn
-                  size="x-small"
-                  variant="text"
-                  @click="runPlayHealthAction([item.key], 'ignore')"
-                >
-                  忽略
-                </VBtn>
+                <div class="d-flex align-center ga-1 flex-shrink-0">
+                  <VBtn
+                    size="x-small"
+                    variant="tonal"
+                    color="primary"
+                    :loading="actionBusy === `ph_regenerate_${item.key}`"
+                    @click="runPlayHealthAction([item.key], 'regenerate')"
+                  >
+                    重建
+                  </VBtn>
+                  <VBtn
+                    size="x-small"
+                    variant="text"
+                    :loading="actionBusy === `ph_handle_${item.key}`"
+                    @click="runPlayHealthAction([item.key], 'handle')"
+                  >
+                    已处理
+                  </VBtn>
+                  <VBtn size="x-small" variant="text" @click="runPlayHealthAction([item.key], 'ignore')">
+                    忽略
+                  </VBtn>
+                </div>
               </div>
             </div>
           </div>
@@ -1828,7 +1720,13 @@ onBeforeUnmount(() => {
                 </VChip>
               </div>
               <div class="mv-subtitle">
-                {{ cleanupStatus.running ? '正在扫描比对失效 STRM...' : cleanupStatus.finished_at ? `上次扫描：${cleanupStatus.finished_at}（已扫 ${formatNumber(cleanupStatus.scanned ?? cleanupStatus.total_scanned)} 项）` : '先触发扫描，复核无误后再勾选执行安全清理' }}
+                {{
+                  cleanupStatus.running
+                    ? '正在扫描比对失效 STRM...'
+                    : cleanupStatus.finished_at
+                      ? `上次扫描 ${cleanupStatus.finished_at} · 已扫 ${formatNumber(cleanupStatus.scanned ?? cleanupStatus.total_scanned)} 项`
+                      : '先触发扫描，复核后再勾选清理'
+                }}
               </div>
             </div>
             <div class="d-flex flex-wrap ga-2">
@@ -1847,12 +1745,7 @@ onBeforeUnmount(() => {
               >
                 触发扫描
               </VBtn>
-              <VBtn
-                v-if="invalidCleanupItems.length"
-                size="small"
-                variant="text"
-                @click="toggleAllCleanup"
-              >
+              <VBtn v-if="invalidCleanupItems.length" size="small" variant="text" @click="toggleAllCleanup">
                 {{ selectedCleanupIds.length === invalidCleanupItems.length ? '取消全选' : '全选' }}
               </VBtn>
               <VBtn
@@ -1874,37 +1767,39 @@ onBeforeUnmount(() => {
             <div>当前无待清理的失效 STRM 项</div>
           </div>
 
-          <div v-else class="pa-3 mv-health-list">
-            <div
-              v-for="(item, idx) in invalidCleanupItems.slice(0, 100)"
-              :key="cleanupItemKey(item, idx)"
-              class="mv-health-row"
-            >
-              <div class="d-flex align-start ga-2 min-w-0 flex-grow-1">
-                <VCheckboxBtn
-                  :model-value="selectedCleanupIds.includes(cleanupItemKey(item, idx))"
-                  density="compact"
-                  color="error"
-                  @update:model-value="
-                    val => {
-                      const k = cleanupItemKey(item, idx)
-                      if (val) selectedCleanupIds = [...selectedCleanupIds, k]
-                      else selectedCleanupIds = selectedCleanupIds.filter(x => x !== k)
-                    }
-                  "
-                />
-                <div class="min-w-0 flex-grow-1">
-                  <div class="text-body-2 font-weight-medium mv-mono">{{ item.strm_path || item.source_path || '-' }}</div>
-                  <div class="text-caption text-medium-emphasis">
-                    {{ item.reason || '云盘源文件不存在' }}
-                    <span v-if="item.cloud_path || item.source_path" class="mv-mono ml-2">
-                      ({{ item.cloud_path || item.source_path }})
-                    </span>
+          <div v-else class="pa-3">
+            <div class="mv-list-group">
+              <div
+                v-for="(item, idx) in invalidCleanupItems.slice(0, 100)"
+                :key="cleanupItemKey(item, idx)"
+                class="mv-health-row"
+              >
+                <div class="d-flex align-start ga-2 min-w-0 flex-grow-1">
+                  <VCheckboxBtn
+                    :model-value="selectedCleanupIds.includes(cleanupItemKey(item, idx))"
+                    density="compact"
+                    color="error"
+                    @update:model-value="
+                      val => {
+                        const k = cleanupItemKey(item, idx)
+                        if (val) selectedCleanupIds = [...selectedCleanupIds, k]
+                        else selectedCleanupIds = selectedCleanupIds.filter(x => x !== k)
+                      }
+                    "
+                  />
+                  <div class="min-w-0 flex-grow-1">
+                    <div class="text-body-2 font-weight-medium mv-mono">{{ item.strm_path || item.source_path || '-' }}</div>
+                    <div class="text-caption text-medium-emphasis">
+                      {{ item.reason || '云盘源文件不存在' }}
+                      <span v-if="item.cloud_path || item.source_path" class="mv-mono ml-2">
+                        ({{ item.cloud_path || item.source_path }})
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-            <div v-if="invalidCleanupItems.length > 100" class="text-caption text-medium-emphasis text-center pt-1">
+            <div v-if="invalidCleanupItems.length > 100" class="text-caption text-medium-emphasis text-center pt-2">
               仅预览前 100 条（共 {{ invalidCleanupItems.length }} 条），全选将包含全部条目
             </div>
           </div>
@@ -1938,153 +1833,34 @@ onBeforeUnmount(() => {
             <div>当前无未解决的 STRM 审计问题</div>
           </div>
 
-          <div v-else class="pa-3 mv-health-list">
-            <div v-for="issue in auditIssues" :key="issue.id" class="mv-health-row">
-              <div class="min-w-0 flex-grow-1">
-                <div class="d-flex align-center ga-2">
-                  <span class="font-weight-medium text-body-2">{{ issue.title || issue.type || '审计异常' }}</span>
-                  <VChip v-if="issue.severity" size="x-small" variant="tonal" color="warning">{{ issue.severity }}</VChip>
+          <div v-else class="pa-3">
+            <div class="mv-list-group">
+              <div v-for="issue in auditIssues" :key="issue.id" class="mv-health-row">
+                <div class="min-w-0 flex-grow-1">
+                  <div class="d-flex align-center ga-2">
+                    <span class="font-weight-medium text-body-2">{{ issue.title || issue.type || '审计异常' }}</span>
+                    <VChip v-if="issue.severity" size="x-small" variant="tonal" color="warning">{{ issue.severity }}</VChip>
+                  </div>
+                  <div class="text-caption text-medium-emphasis mv-mono mt-1">
+                    {{ issue.strm_path || issue.path || issue.message || issue.detail || '-' }}
+                  </div>
                 </div>
-                <div class="text-caption text-medium-emphasis mv-mono mt-1">
-                  {{ issue.strm_path || issue.path || issue.message || issue.detail || '-' }}
-                </div>
+                <VBtn
+                  size="x-small"
+                  variant="tonal"
+                  color="success"
+                  :loading="actionBusy === `audit_${issue.id}`"
+                  @click="resolveAuditIssue(issue.id)"
+                >
+                  标记已解决
+                </VBtn>
               </div>
-              <VBtn
-                size="x-small"
-                variant="tonal"
-                color="success"
-                :loading="actionBusy === `audit_${issue.id}`"
-                @click="resolveAuditIssue(issue.id)"
-              >
-                标记已解决
-              </VBtn>
             </div>
           </div>
         </div>
       </template>
 
-      <!-- Tab 4: 115 分享转存 -->
-      <template v-else-if="activeTab === 'share'">
-        <div class="mv-card">
-          <div class="mv-section-title">115 分享链接直连转存</div>
-          <div class="mv-subtitle">解析分享信息后一键转存到指定 115 目录，也支持直接发链接到 MP 消息通道自动转存</div>
-          <VRow dense class="mt-3">
-            <VCol cols="12" md="6">
-              <VTextField
-                v-model="shareForm.share_url"
-                label="115 分享链接"
-                placeholder="https://115cdn.com/s/..."
-                variant="outlined"
-                density="compact"
-                hide-details
-              />
-            </VCol>
-            <VCol cols="12" sm="4" md="2">
-              <VTextField
-                v-model="shareForm.receive_code"
-                label="访问码(可选)"
-                placeholder="4位访问码"
-                variant="outlined"
-                density="compact"
-                hide-details
-              />
-            </VCol>
-            <VCol cols="12" sm="8" md="4">
-              <VTextField
-                v-model="shareForm.target_path"
-                label="目标网盘目录(可选)"
-                placeholder="/media/Inbox"
-                variant="outlined"
-                density="compact"
-                hide-details
-              >
-                <template #append-inner>
-                  <VBtn
-                    icon="mdi-cloud-outline"
-                    size="x-small"
-                    variant="text"
-                    title="浏览选择 115 网盘目录"
-                    @click.stop="
-                      openDirPicker('cloud', shareForm.target_path || '/', config.default_storage || '115-default', '选择转存目标 115 目录', res => {
-                        shareForm.target_path = res.path
-                      })
-                    "
-                  />
-                </template>
-              </VTextField>
-            </VCol>
-          </VRow>
-
-          <div class="d-flex flex-wrap ga-2 mt-3">
-            <VBtn size="small" variant="tonal" prepend-icon="mdi-magnify" :loading="shareForm.parsing" @click="parseShare">
-              解析链接
-            </VBtn>
-            <VBtn size="small" variant="flat" color="primary" prepend-icon="mdi-send" :loading="shareForm.receiving" @click="receiveShare">
-              立即转存到 115
-            </VBtn>
-          </div>
-
-          <div v-if="shareForm.parsed" class="mv-parsed-box mt-3">
-            <div class="font-weight-medium text-body-2">
-              解析结果：{{ shareForm.parsed.title || shareForm.parsed.share_title || '已解析' }}
-            </div>
-            <div class="text-caption text-medium-emphasis mv-tabular">
-              文件数：{{ shareForm.parsed.count ?? shareForm.parsed.file_count ?? '-' }}
-            </div>
-          </div>
-        </div>
-
-        <div class="mv-table-card mt-3">
-          <div class="mv-table-head">
-            <div class="mv-section-title">最近转存记录</div>
-            <VBtn size="small" variant="text" prepend-icon="mdi-refresh" @click="loadShareRecords">刷新</VBtn>
-          </div>
-          <div v-if="!shareRecords.length" class="mv-empty-box">
-            <VIcon icon="mdi-link-variant" size="26" />
-            <div>暂无分享转存记录</div>
-          </div>
-          <template v-else>
-            <div class="mv-desktop-only">
-              <VTable density="comfortable">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>标题 / 链接</th>
-                    <th>目标目录</th>
-                    <th>状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(rec, idx) in shareRecords" :key="rec.id || idx">
-                    <td class="text-no-wrap mv-tabular">{{ rec.created_at || '-' }}</td>
-                    <td>{{ rec.title || rec.share_title || rec.share_url || '-' }}</td>
-                    <td class="mv-mono text-caption">{{ rec.target_path || '-' }}</td>
-                    <td>
-                      <VChip size="x-small" variant="tonal" :color="rec.status === 'failed' ? 'error' : 'success'">
-                        {{ rec.status || 'done' }}
-                      </VChip>
-                    </td>
-                  </tr>
-                </tbody>
-              </VTable>
-            </div>
-            <div class="mv-mobile-only pa-3">
-              <div v-for="(rec, idx) in shareRecords" :key="rec.id || idx" class="mv-mobile-item">
-                <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                  <span class="font-weight-medium text-body-2 text-truncate">{{ rec.title || rec.share_title || rec.share_url }}</span>
-                  <VChip size="x-small" variant="tonal" :color="rec.status === 'failed' ? 'error' : 'success'">
-                    {{ rec.status || 'done' }}
-                  </VChip>
-                </div>
-                <div class="text-caption text-medium-emphasis mv-mono">{{ rec.target_path || '-' }}</div>
-                <div class="text-caption text-medium-emphasis mt-1 mv-tabular">{{ rec.created_at || '-' }}</div>
-              </div>
-            </div>
-          </template>
-        </div>
-      </template>
-
-      <!-- Tab 5: 联动日志 -->
+      <!-- ══════════════ Tab 5: 联动日志 ══════════════ -->
       <template v-else>
         <div class="mv-table-card">
           <div class="mv-table-head">
@@ -2094,11 +1870,11 @@ onBeforeUnmount(() => {
                 v-model="logCategory"
                 :items="[
                   { title: '全部分类', value: 'all' },
+                  { title: '离线下载', value: 'offline_download' },
+                  { title: '分享转存', value: 'share_transfer' },
                   { title: '上传重试', value: 'upload_retry' },
                   { title: '风控护盾', value: 'cloud_guard' },
-                  { title: '入库联动', value: 'transfer_hook' },
                   { title: 'STRM体检/清理', value: 'strm_health' },
-                  { title: '分享转存', value: 'share_transfer' },
                   { title: '手动运维', value: 'manual_action' },
                 ]"
                 item-title="title"
@@ -2159,21 +1935,23 @@ onBeforeUnmount(() => {
               </VTable>
             </div>
             <div class="mv-mobile-only pa-3">
-              <div v-for="item in filteredLogs" :key="item.id" class="mv-mobile-item">
-                <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                  <span class="text-caption text-medium-emphasis mv-tabular">
-                    {{ item.time }} · {{ logCategoryLabel(item.category) }}
-                  </span>
-                  <VChip
-                    size="x-small"
-                    variant="tonal"
-                    :color="item.status === 'error' ? 'error' : item.status === 'warning' ? 'warning' : 'success'"
-                  >
-                    {{ item.status }}
-                  </VChip>
+              <div class="mv-list-group">
+                <div v-for="item in filteredLogs" :key="item.id" class="mv-list-row">
+                  <div class="d-flex align-center justify-space-between ga-2 mb-1">
+                    <span class="text-caption text-medium-emphasis mv-tabular">
+                      {{ item.time }} · {{ logCategoryLabel(item.category) }}
+                    </span>
+                    <VChip
+                      size="x-small"
+                      variant="tonal"
+                      :color="item.status === 'error' ? 'error' : item.status === 'warning' ? 'warning' : 'success'"
+                    >
+                      {{ item.status }}
+                    </VChip>
+                  </div>
+                  <div class="text-body-2 font-weight-medium">{{ item.summary }}</div>
+                  <div v-if="item.detail" class="text-caption text-medium-emphasis mt-1">{{ item.detail }}</div>
                 </div>
-                <div class="text-body-2 font-weight-medium">{{ item.summary }}</div>
-                <div v-if="item.detail" class="text-caption text-medium-emphasis mt-1">{{ item.detail }}</div>
               </div>
             </div>
           </template>
@@ -2194,16 +1972,15 @@ onBeforeUnmount(() => {
         <VCardText class="pa-4">
           <VTextField
             v-model="newPairName"
-            label="路径对别名（如：全库 / 日番 / 电影）"
+            label="路径对别名"
+            placeholder="全库 / 日番 / 电影"
             variant="outlined"
             density="compact"
             hide-details="auto"
           />
-          <div class="text-caption text-medium-emphasis mv-mono mt-3">
-            云盘源目录：{{ quickForm.source_dir || '-' }}
-          </div>
-          <div class="text-caption text-medium-emphasis mv-mono mt-1">
-            STRM 目标目录：{{ quickForm.target_dir || '-' }}
+          <div class="mv-well mt-3 text-caption text-medium-emphasis mv-mono">
+            <div>云盘：{{ quickForm.source_dir || '-' }}</div>
+            <div class="mt-1">STRM：{{ quickForm.target_dir || '-' }}</div>
           </div>
           <div class="d-flex justify-end ga-2 mt-4">
             <VBtn size="small" variant="text" @click="savePairDialog = false">取消</VBtn>
@@ -2255,7 +2032,7 @@ onBeforeUnmount(() => {
         </div>
         <VCardText class="pa-4">
           <div class="text-body-2">
-            即将通知 MediaVault 删除已勾选的 <strong>{{ selectedCleanupIds.length }}</strong> 项失效 STRM 文件及对应索引记录（仅清理失效 `.strm`，不触碰有效云盘文件）。
+            即将通知 MediaVault 删除已勾选的 <strong>{{ selectedCleanupIds.length }}</strong> 项失效 STRM 文件及对应索引记录（不触碰有效云盘文件）。
           </div>
           <div class="d-flex justify-end ga-2 mt-4">
             <VBtn size="small" variant="text" @click="cleanupConfirmDialog = false">取消</VBtn>
@@ -2268,38 +2045,6 @@ onBeforeUnmount(() => {
             >
               确认清理
             </VBtn>
-          </div>
-        </VCardText>
-      </VCard>
-    </VDialog>
-
-    <!-- Emby 失败明细弹窗 -->
-    <VDialog v-model="embyFailureDialog.open" max-width="680" scrollable>
-      <VCard class="mv-dialog">
-        <div class="mv-dialog__header">
-          <div class="d-flex align-center ga-2">
-            <VIcon icon="mdi-alert-circle-outline" size="18" color="error" />
-            <span class="font-weight-semibold">
-              Emby {{ embyFailureDialog.kind === 'thumbnail' ? '缩略图' : 'MediaInfo' }} 失败明细
-            </span>
-          </div>
-          <VBtn icon="mdi-close" size="small" variant="text" @click="embyFailureDialog.open = false" />
-        </div>
-        <VCardText class="pa-4">
-          <div v-if="embyFailureDialog.loading" class="d-flex justify-center py-6">
-            <VProgressCircular indeterminate size="24" width="2" color="primary" />
-          </div>
-          <div v-else-if="!embyFailureDialog.items.length" class="mv-empty-box ma-0">
-            <VIcon icon="mdi-check-circle-outline" size="26" color="success" />
-            <div>暂无失败明细记录</div>
-          </div>
-          <div v-else class="mv-health-list">
-            <div v-for="(it, idx) in embyFailureDialog.items" :key="idx" class="mv-health-row">
-              <div class="min-w-0 flex-grow-1">
-                <div class="font-weight-medium text-body-2">{{ it.name || it.title || it.item_name || it.path || '-' }}</div>
-                <div class="text-caption text-error mt-1">{{ it.error || it.reason || it.message || '-' }}</div>
-              </div>
-            </div>
           </div>
         </VCardText>
       </VCard>
@@ -2515,6 +2260,12 @@ onBeforeUnmount(() => {
   color: rgb(var(--v-theme-warning));
 }
 
+.mv-pill__badge--info {
+  background: rgba(var(--v-theme-primary), 0.14);
+  color: rgb(var(--v-theme-primary));
+}
+
+/* L1 唯一主容器 */
 .mv-card {
   padding: 14px 16px;
   border-radius: 12px;
@@ -2529,6 +2280,27 @@ onBeforeUnmount(() => {
 .mv-card--danger {
   border-color: rgba(var(--v-theme-error), 0.34);
   background: rgba(var(--v-theme-error), 0.04);
+}
+
+/* L2 无框凹槽分区与分组列表 */
+.mv-well {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
+}
+
+.mv-list-group {
+  border-radius: 10px;
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
+  overflow: hidden;
+}
+
+.mv-list-row {
+  padding: 10px 12px;
+}
+
+.mv-list-row + .mv-list-row {
+  border-top: 1px solid var(--mp-hairline, rgba(var(--v-theme-on-surface), 0.07));
 }
 
 .mv-running-banner {
@@ -2596,12 +2368,6 @@ onBeforeUnmount(() => {
   color: rgb(var(--v-theme-on-surface));
 }
 
-.mv-action-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .mv-ops-head {
   display: flex;
   align-items: center;
@@ -2616,6 +2382,7 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+/* L3 无框路径胶囊（默认无实线边框，仅选中显现主色轻底与细描边） */
 .mv-pair-chip {
   display: flex;
   flex-direction: column;
@@ -2624,19 +2391,19 @@ onBeforeUnmount(() => {
   max-width: 300px;
   padding: 8px 11px;
   border-radius: 9px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
+  background: var(--mp-tile-bg, rgba(var(--v-theme-on-surface), 0.036));
+  border: 1px solid transparent;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .mv-pair-chip:hover {
-  border-color: rgba(var(--v-theme-primary), 0.35);
+  background: rgba(var(--v-theme-on-surface), 0.065);
 }
 
 .mv-pair-chip.is-active {
-  background: rgba(var(--v-theme-primary), 0.08);
-  border-color: rgba(var(--v-theme-primary), 0.45);
+  background: rgba(var(--v-theme-primary), 0.09);
+  border-color: rgba(var(--v-theme-primary), 0.36);
 }
 
 .mv-pair-chip__top {
@@ -2694,25 +2461,26 @@ onBeforeUnmount(() => {
 .mv-tile-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
+/* L3 无框操作瓷砖 */
 .mv-tile {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 11px 12px;
   border-radius: 9px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
+  background: var(--mp-tile-bg, rgba(var(--v-theme-on-surface), 0.036));
+  border: 1px solid transparent;
   text-align: left;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .mv-tile:hover:not(:disabled) {
-  border-color: rgba(var(--v-theme-primary), 0.35);
-  background: rgba(var(--v-theme-primary), 0.04);
+  background: rgba(var(--v-theme-primary), 0.07);
+  border-color: rgba(var(--v-theme-primary), 0.24);
 }
 
 .mv-tile:disabled {
@@ -2743,32 +2511,6 @@ onBeforeUnmount(() => {
   color: rgba(var(--v-theme-on-surface), 0.58);
 }
 
-.mv-emby-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mv-emby-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.07));
-}
-
-.mv-emby-row__info {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
-}
-
 .mv-table-card {
   border-radius: 12px;
   background: rgb(var(--v-theme-surface));
@@ -2792,17 +2534,19 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 32px 16px;
+  padding: 28px 16px;
   border-radius: 12px;
   border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
   color: rgba(var(--v-theme-on-surface), 0.58);
   margin: 14px;
 }
 
-.mv-health-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* 表格 L1 卡片内空态脱框，消除框套框 */
+.mv-table-card > .mv-empty-box,
+.mv-card > .mv-empty-box {
+  border: none;
+  margin: 0;
+  padding: 32px 16px;
 }
 
 .mv-health-row {
@@ -2812,22 +2556,16 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.07));
+}
+
+.mv-health-row + .mv-health-row {
+  border-top: 1px solid var(--mp-hairline, rgba(var(--v-theme-on-surface), 0.07));
 }
 
 .mv-err-cell {
   max-width: 340px;
   font-size: 12px;
   word-break: break-word;
-}
-
-.mv-parsed-box {
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.03));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
 }
 
 .mv-dialog {
@@ -2846,18 +2584,6 @@ onBeforeUnmount(() => {
 
 .mv-mobile-only {
   display: none;
-}
-
-.mv-mobile-item {
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.07));
-  margin-bottom: 8px;
-}
-
-.mv-mobile-item:last-child {
-  margin-bottom: 0;
 }
 
 @media (max-width: 768px) {

@@ -1,5 +1,13 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 
+const _export_sfc = (sfc, props) => {
+  const target = sfc.__vccOpts || sfc;
+  for (const [key, val] of props) {
+    target[key] = val;
+  }
+  return target;
+};
+
 const {defineComponent:_defineComponent$1} = await importShared('vue');
 
 const {resolveComponent:_resolveComponent$1,createVNode:_createVNode$1,createElementVNode:_createElementVNode$1,toDisplayString:_toDisplayString$1,renderList:_renderList$1,Fragment:_Fragment$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createBlock:_createBlock$1,createCommentVNode:_createCommentVNode$1,normalizeClass:_normalizeClass$1,withKeys:_withKeys,createTextVNode:_createTextVNode$1,withCtx:_withCtx$1} = await importShared('vue');
@@ -358,15 +366,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   }
 });
 
-const _export_sfc = (sfc, props) => {
-  const target = sfc.__vccOpts || sfc;
-  for (const [key, val] of props) {
-    target[key] = val;
-  }
-  return target;
-};
-
-const MvDirPickerDialog = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-33e43e75"]]);
+const MvDirPickerDialog = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-546a1f62"]]);
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
@@ -386,43 +386,33 @@ const _hoisted_5 = {
 const _hoisted_6 = ["aria-selected"];
 const _hoisted_7 = ["aria-selected"];
 const _hoisted_8 = ["aria-selected"];
-const _hoisted_9 = ["aria-selected"];
-const _hoisted_10 = {
+const _hoisted_9 = {
   key: 0,
   class: "mv-cfg__panel"
 };
-const _hoisted_11 = { class: "mv-cfg__section" };
-const _hoisted_12 = { class: "mv-switch-grid" };
-const _hoisted_13 = { class: "mv-cfg__test-bar" };
-const _hoisted_14 = { class: "mv-cfg__section" };
-const _hoisted_15 = { class: "mv-cfg__section-head" };
-const _hoisted_16 = { class: "d-flex flex-wrap ga-2" };
-const _hoisted_17 = {
+const _hoisted_10 = { class: "mv-cfg__section" };
+const _hoisted_11 = { class: "mv-switch-grid" };
+const _hoisted_12 = { class: "mv-cfg__test-bar" };
+const _hoisted_13 = { class: "mv-cfg__section mv-cfg__section--divided" };
+const _hoisted_14 = { class: "mv-switch-grid mt-3" };
+const _hoisted_15 = { class: "mv-cfg__section mv-cfg__section--divided" };
+const _hoisted_16 = { class: "mv-cfg__section-head" };
+const _hoisted_17 = { class: "d-flex flex-wrap ga-2" };
+const _hoisted_18 = {
   key: 1,
   class: "mv-cfg__panel"
 };
-const _hoisted_18 = { class: "mv-cfg__section" };
-const _hoisted_19 = { class: "mv-switch-grid mt-3" };
+const _hoisted_19 = { class: "mv-cfg__section" };
 const _hoisted_20 = { class: "mv-switch-grid mt-3" };
-const _hoisted_21 = {
+const _hoisted_21 = { class: "mv-cfg__section mv-cfg__section--divided" };
+const _hoisted_22 = { class: "mv-switch-grid mt-3" };
+const _hoisted_23 = {
   key: 2,
   class: "mv-cfg__panel"
 };
-const _hoisted_22 = { class: "mv-cfg__section" };
-const _hoisted_23 = { class: "mv-switch-grid mt-3" };
 const _hoisted_24 = { class: "mv-cfg__section" };
 const _hoisted_25 = { class: "mv-switch-grid mt-3" };
-const _hoisted_26 = { class: "mv-cfg__section" };
-const _hoisted_27 = { class: "mv-switch-grid mt-3" };
-const _hoisted_28 = {
-  key: 3,
-  class: "mv-cfg__panel"
-};
-const _hoisted_29 = { class: "mv-cfg__section" };
-const _hoisted_30 = { class: "mv-switch-grid mt-3" };
-const _hoisted_31 = { class: "mv-cfg__section" };
-const _hoisted_32 = { class: "mv-switch-grid mt-3" };
-const _hoisted_33 = { class: "mv-cfg__footer" };
+const _hoisted_26 = { class: "mv-cfg__footer" };
 const {onMounted,reactive,ref,watch} = await importShared('vue');
 const _sfc_main = /* @__PURE__ */ _defineComponent({
   __name: "Config",
@@ -450,8 +440,6 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
         timeout: 20,
         notify: true,
         default_storage: "115-default",
-        default_emby_slug: "emby-default",
-        debounce_seconds: 30,
         path_mappings: [
           {
             mp_prefix: "/media/link",
@@ -478,29 +466,22 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
           enabled: true,
           query_mv_fallback: true
         },
-        transfer_hooks: {
-          enabled: true,
-          trigger_monitor_sync: false,
-          trigger_strm_generate: false,
-          strm_overwrite: false,
-          trigger_scrape: false
-        },
-        delete_hooks: {
-          enabled: true,
-          trigger_cleanup_scan: true,
-          trigger_orphan_scan: false
-        },
-        emby_hooks: {
-          enabled: false,
-          run_mediainfo: true,
-          run_thumbnail: false,
-          run_intro_skip: false
-        },
         share_transfer: {
           enabled: true,
           listen_user_message: true,
           default_target_path: "",
           trigger_strm_after: false
+        },
+        offline_download: {
+          enabled: true,
+          listen_user_message: true,
+          default_storage: "",
+          default_target_path: "",
+          delete_after_upload: false,
+          watch_completion: true,
+          notify_on_complete: true,
+          trigger_strm_after: false,
+          trigger_scrape_after: false
         }
       };
     }
@@ -519,10 +500,8 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
         })) : base.path_mappings,
         upload_retry: { ...base.upload_retry, ...raw.upload_retry || {} },
         history_bridge: { ...base.history_bridge, ...raw.history_bridge || {} },
-        transfer_hooks: { ...base.transfer_hooks, ...raw.transfer_hooks || {} },
-        delete_hooks: { ...base.delete_hooks, ...raw.delete_hooks || {} },
-        emby_hooks: { ...base.emby_hooks, ...raw.emby_hooks || {} },
-        share_transfer: { ...base.share_transfer, ...raw.share_transfer || {} }
+        share_transfer: { ...base.share_transfer, ...raw.share_transfer || {} },
+        offline_download: { ...base.offline_download, ...raw.offline_download || {} }
       };
     }
     const form = ref(mergeInitial(props.initialConfig));
@@ -596,7 +575,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
             }
           }
           importMsg.ok = true;
-          importMsg.msg = added > 0 ? `已导入 ${added} 条 MediaVault 监控规则` : "当前规则已与 MediaVault 保持同步";
+          importMsg.msg = added > 0 ? `已导入 ${added} 条 MediaVault 规则` : "当前规则已与 MediaVault 同步";
         } else {
           importMsg.ok = false;
           importMsg.msg = res?.message || "导入失败，请先保存有效连接信息";
@@ -650,7 +629,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 size: "16"
               })
             ]),
-            _cache[44] || (_cache[44] = _createElementVNode("span", { class: "font-weight-semibold" }, "MediaVault 联动管家配置", -1))
+            _cache[40] || (_cache[40] = _createElementVNode("span", { class: "font-weight-semibold" }, "MediaVault 联动管家配置", -1))
           ]),
           _createVNode(_component_VBtn, {
             icon: "mdi-close",
@@ -672,54 +651,41 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 icon: "mdi-server",
                 size: "15"
               }),
-              _cache[45] || (_cache[45] = _createTextVNode(" 连接与路径 ", -1))
+              _cache[41] || (_cache[41] = _createTextVNode(" 连接与路径 ", -1))
             ], 10, _hoisted_6),
+            _createElementVNode("button", {
+              type: "button",
+              role: "tab",
+              "aria-selected": activeTab.value === "inbox",
+              class: _normalizeClass(["mv-cfg__tab", { "is-active": activeTab.value === "inbox" }]),
+              onClick: _cache[2] || (_cache[2] = ($event) => activeTab.value = "inbox")
+            }, [
+              _createVNode(_component_VIcon, {
+                icon: "mdi-cloud-download-outline",
+                size: "15"
+              }),
+              _cache[42] || (_cache[42] = _createTextVNode(" 离线与转存 ", -1))
+            ], 10, _hoisted_7),
             _createElementVNode("button", {
               type: "button",
               role: "tab",
               "aria-selected": activeTab.value === "retry",
               class: _normalizeClass(["mv-cfg__tab", { "is-active": activeTab.value === "retry" }]),
-              onClick: _cache[2] || (_cache[2] = ($event) => activeTab.value = "retry")
+              onClick: _cache[3] || (_cache[3] = ($event) => activeTab.value = "retry")
             }, [
               _createVNode(_component_VIcon, {
-                icon: "mdi-restart",
+                icon: "mdi-shield-check-outline",
                 size: "15"
               }),
-              _cache[46] || (_cache[46] = _createTextVNode(" 115 重试与风控 ", -1))
-            ], 10, _hoisted_7),
-            _createElementVNode("button", {
-              type: "button",
-              role: "tab",
-              "aria-selected": activeTab.value === "hooks",
-              class: _normalizeClass(["mv-cfg__tab", { "is-active": activeTab.value === "hooks" }]),
-              onClick: _cache[3] || (_cache[3] = ($event) => activeTab.value = "hooks")
-            }, [
-              _createVNode(_component_VIcon, {
-                icon: "mdi-auto-fix",
-                size: "15"
-              }),
-              _cache[47] || (_cache[47] = _createTextVNode(" 联动与整理历史 ", -1))
-            ], 10, _hoisted_8),
-            _createElementVNode("button", {
-              type: "button",
-              role: "tab",
-              "aria-selected": activeTab.value === "emby_share",
-              class: _normalizeClass(["mv-cfg__tab", { "is-active": activeTab.value === "emby_share" }]),
-              onClick: _cache[4] || (_cache[4] = ($event) => activeTab.value = "emby_share")
-            }, [
-              _createVNode(_component_VIcon, {
-                icon: "mdi-share-variant",
-                size: "15"
-              }),
-              _cache[48] || (_cache[48] = _createTextVNode(" Emby 与分享 ", -1))
-            ], 10, _hoisted_9)
+              _cache[43] || (_cache[43] = _createTextVNode(" 上传重试与风控 ", -1))
+            ], 10, _hoisted_8)
           ]),
-          activeTab.value === "base" ? (_openBlock(), _createElementBlock("div", _hoisted_10, [
-            _createElementVNode("div", _hoisted_11, [
-              _createElementVNode("div", _hoisted_12, [
+          activeTab.value === "base" ? (_openBlock(), _createElementBlock("div", _hoisted_9, [
+            _createElementVNode("div", _hoisted_10, [
+              _createElementVNode("div", _hoisted_11, [
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.enabled,
-                  "onUpdate:modelValue": _cache[5] || (_cache[5] = ($event) => form.value.enabled = $event),
+                  "onUpdate:modelValue": _cache[4] || (_cache[4] = ($event) => form.value.enabled = $event),
                   label: "启用 MediaVault 联动管家",
                   color: "primary",
                   "hide-details": "",
@@ -727,7 +693,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 }, null, 8, ["modelValue"]),
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.notify,
-                  "onUpdate:modelValue": _cache[6] || (_cache[6] = ($event) => form.value.notify = $event),
+                  "onUpdate:modelValue": _cache[5] || (_cache[5] = ($event) => form.value.notify = $event),
                   label: "发送联动与异常通知",
                   color: "primary",
                   "hide-details": "",
@@ -746,7 +712,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.mv_url,
-                        "onUpdate:modelValue": _cache[7] || (_cache[7] = ($event) => form.value.mv_url = $event),
+                        "onUpdate:modelValue": _cache[6] || (_cache[6] = ($event) => form.value.mv_url = $event),
                         label: "MediaVault 服务地址",
                         placeholder: "http://192.168.2.110:7811",
                         variant: "outlined",
@@ -763,10 +729,10 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.mv_api_key,
-                        "onUpdate:modelValue": _cache[8] || (_cache[8] = ($event) => form.value.mv_api_key = $event),
+                        "onUpdate:modelValue": _cache[7] || (_cache[7] = ($event) => form.value.mv_api_key = $event),
                         label: "API Key (X-API-Key)",
                         type: "password",
-                        placeholder: "在 MediaVault 系统设置中生成的 API Key",
+                        placeholder: "MediaVault 系统设置生成的 API Key",
                         variant: "outlined",
                         density: "compact",
                         "hide-details": "auto"
@@ -776,13 +742,13 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   }),
                   _createVNode(_component_VCol, {
                     cols: "12",
-                    md: "4"
+                    md: "8"
                   }, {
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.default_storage,
-                        "onUpdate:modelValue": _cache[9] || (_cache[9] = ($event) => form.value.default_storage = $event),
-                        label: "默认 115 存储标识",
+                        "onUpdate:modelValue": _cache[8] || (_cache[8] = ($event) => form.value.default_storage = $event),
+                        label: "默认云盘存储标识",
                         placeholder: "115-default",
                         variant: "outlined",
                         density: "compact",
@@ -797,45 +763,10 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   }, {
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
-                        modelValue: form.value.default_emby_slug,
-                        "onUpdate:modelValue": _cache[10] || (_cache[10] = ($event) => form.value.default_emby_slug = $event),
-                        label: "默认 Emby 实例标识",
-                        placeholder: "emby-default",
-                        variant: "outlined",
-                        density: "compact",
-                        "hide-details": "auto"
-                      }, null, 8, ["modelValue"])
-                    ]),
-                    _: 1
-                  }),
-                  _createVNode(_component_VCol, {
-                    cols: "6",
-                    md: "2"
-                  }, {
-                    default: _withCtx(() => [
-                      _createVNode(_component_VTextField, {
-                        modelValue: form.value.debounce_seconds,
-                        "onUpdate:modelValue": _cache[11] || (_cache[11] = ($event) => form.value.debounce_seconds = $event),
-                        modelModifiers: { number: true },
-                        label: "防抖(秒)",
-                        type: "number",
-                        variant: "outlined",
-                        density: "compact",
-                        "hide-details": "auto"
-                      }, null, 8, ["modelValue"])
-                    ]),
-                    _: 1
-                  }),
-                  _createVNode(_component_VCol, {
-                    cols: "6",
-                    md: "2"
-                  }, {
-                    default: _withCtx(() => [
-                      _createVNode(_component_VTextField, {
                         modelValue: form.value.timeout,
-                        "onUpdate:modelValue": _cache[12] || (_cache[12] = ($event) => form.value.timeout = $event),
+                        "onUpdate:modelValue": _cache[9] || (_cache[9] = ($event) => form.value.timeout = $event),
                         modelModifiers: { number: true },
-                        label: "超时(秒)",
+                        label: "请求超时(秒)",
                         type: "number",
                         variant: "outlined",
                         density: "compact",
@@ -847,7 +778,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 ]),
                 _: 1
               }),
-              _createElementVNode("div", _hoisted_13, [
+              _createElementVNode("div", _hoisted_12, [
                 _createVNode(_component_VBtn, {
                   size: "small",
                   variant: "tonal",
@@ -856,7 +787,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   loading: testing.value,
                   onClick: testConnection
                 }, {
-                  default: _withCtx(() => [..._cache[49] || (_cache[49] = [
+                  default: _withCtx(() => [..._cache[44] || (_cache[44] = [
                     _createTextVNode(" 测试连接 ", -1)
                   ])]),
                   _: 1
@@ -867,13 +798,36 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 }, _toDisplayString(testResult.msg), 3)) : _createCommentVNode("", true)
               ])
             ]),
-            _createElementVNode("div", _hoisted_14, [
-              _createElementVNode("div", _hoisted_15, [
-                _cache[52] || (_cache[52] = _createElementVNode("div", null, [
-                  _createElementVNode("div", { class: "mv-cfg__section-title" }, "路径映射规则（MP 路径 → MediaVault 云盘 / STRM）"),
-                  _createElementVNode("div", { class: "mv-cfg__section-desc" }, " 用于入库联动、删片扫描及 MoviePilot 原生「整理历史」反查 `[STRM]` 与 `[云盘]` 路径。 ")
+            _createElementVNode("div", _hoisted_13, [
+              _cache[45] || (_cache[45] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "原生「整理历史」路径桥接", -1)),
+              _cache[46] || (_cache[46] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, "在 MoviePilot 整理历史展示 `[STRM]` 与 `[云盘]` 路径", -1)),
+              _createElementVNode("div", _hoisted_14, [
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.history_bridge.enabled,
+                  "onUpdate:modelValue": _cache[10] || (_cache[10] = ($event) => form.value.history_bridge.enabled = $event),
+                  label: "启用整理历史路径展示",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact"
+                }, null, 8, ["modelValue"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.history_bridge.query_mv_fallback,
+                  "onUpdate:modelValue": _cache[11] || (_cache[11] = ($event) => form.value.history_bridge.query_mv_fallback = $event),
+                  label: "未命中规则时查 MV 索引兜底",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.history_bridge.enabled
+                }, null, 8, ["modelValue", "disabled"])
+              ])
+            ]),
+            _createElementVNode("div", _hoisted_15, [
+              _createElementVNode("div", _hoisted_16, [
+                _cache[49] || (_cache[49] = _createElementVNode("div", null, [
+                  _createElementVNode("div", { class: "mv-cfg__section-title" }, "路径映射规则"),
+                  _createElementVNode("div", { class: "mv-cfg__section-desc" }, "MP 路径 → MediaVault 云盘与 STRM 前缀映射")
                 ], -1)),
-                _createElementVNode("div", _hoisted_16, [
+                _createElementVNode("div", _hoisted_17, [
                   _createVNode(_component_VBtn, {
                     size: "small",
                     variant: "tonal",
@@ -881,7 +835,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     loading: importingMappings.value,
                     onClick: importMappingsFromMv
                   }, {
-                    default: _withCtx(() => [..._cache[50] || (_cache[50] = [
+                    default: _withCtx(() => [..._cache[47] || (_cache[47] = [
                       _createTextVNode(" 从 MediaVault 导入 ", -1)
                     ])]),
                     _: 1
@@ -893,7 +847,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     "prepend-icon": "mdi-plus",
                     onClick: addMapping
                   }, {
-                    default: _withCtx(() => [..._cache[51] || (_cache[51] = [
+                    default: _withCtx(() => [..._cache[48] || (_cache[48] = [
                       _createTextVNode(" 新增映射 ", -1)
                     ])]),
                     _: 1
@@ -922,7 +876,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                           _createVNode(_component_VTextField, {
                             modelValue: item.mp_prefix,
                             "onUpdate:modelValue": ($event) => item.mp_prefix = $event,
-                            label: "MP 路径前缀",
+                            label: "MP 前缀",
                             placeholder: "/media/link",
                             variant: "outlined",
                             density: "compact",
@@ -950,8 +904,8 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                                 icon: "mdi-cloud-outline",
                                 size: "x-small",
                                 variant: "text",
-                                title: "浏览 115 网盘目录",
-                                onClick: _withModifiers(($event) => openPicker("cloud", item.mv_cloud_prefix || "/", item.storage, "选择 115 云盘前缀", (res) => {
+                                title: "浏览云盘目录",
+                                onClick: _withModifiers(($event) => openPicker("cloud", item.mv_cloud_prefix || "/", item.storage, "选择云盘前缀", (res) => {
                                   item.mv_cloud_prefix = res.path;
                                   if (res.storage) item.storage = res.storage;
                                 }), ["stop"])
@@ -981,7 +935,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                                 icon: "mdi-folder-outline",
                                 size: "x-small",
                                 variant: "text",
-                                title: "浏览 MediaVault 本地目录",
+                                title: "浏览本地目录",
                                 onClick: _withModifiers(($event) => openPicker("local", item.mv_strm_prefix || "/", item.storage, "选择 STRM 目录前缀", (res) => {
                                   item.mv_strm_prefix = res.path;
                                 }), ["stop"])
@@ -1031,40 +985,262 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 ]);
               }), 128))
             ])
-          ])) : activeTab.value === "retry" ? (_openBlock(), _createElementBlock("div", _hoisted_17, [
-            _createElementVNode("div", _hoisted_18, [
-              _cache[53] || (_cache[53] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "115 上传失败自动巡检与 CloudGuard 风控联动", -1)),
-              _cache[54] || (_cache[54] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, " 定时巡检失败事件并按冷却策略自动重试；开启风控联动后，若 MediaVault CloudGuard 触发熔断将自动暂停重试并推送告警。 ", -1)),
-              _createElementVNode("div", _hoisted_19, [
+          ])) : activeTab.value === "inbox" ? (_openBlock(), _createElementBlock("div", _hoisted_18, [
+            _createElementVNode("div", _hoisted_19, [
+              _cache[50] || (_cache[50] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "115 / 云盘离线下载联动", -1)),
+              _cache[51] || (_cache[51] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, "消息通道自动识别磁力与电驴链接，支持完成后通知与自动出 STRM", -1)),
+              _createElementVNode("div", _hoisted_20, [
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.enabled,
+                  "onUpdate:modelValue": _cache[12] || (_cache[12] = ($event) => form.value.offline_download.enabled = $event),
+                  label: "启用离线下载联动",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact"
+                }, null, 8, ["modelValue"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.listen_user_message,
+                  "onUpdate:modelValue": _cache[13] || (_cache[13] = ($event) => form.value.offline_download.listen_user_message = $event),
+                  label: "消息自动离线（仅磁力/电驴）",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.offline_download.enabled
+                }, null, 8, ["modelValue", "disabled"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.watch_completion,
+                  "onUpdate:modelValue": _cache[14] || (_cache[14] = ($event) => form.value.offline_download.watch_completion = $event),
+                  label: "追踪离线任务完成状态",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.offline_download.enabled
+                }, null, 8, ["modelValue", "disabled"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.notify_on_complete,
+                  "onUpdate:modelValue": _cache[15] || (_cache[15] = ($event) => form.value.offline_download.notify_on_complete = $event),
+                  label: "离线完成 / 失败推送通知",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.offline_download.enabled || !form.value.offline_download.watch_completion
+                }, null, 8, ["modelValue", "disabled"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.trigger_strm_after,
+                  "onUpdate:modelValue": _cache[16] || (_cache[16] = ($event) => form.value.offline_download.trigger_strm_after = $event),
+                  label: "完成后自动增量生成 STRM",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.offline_download.enabled || !form.value.offline_download.watch_completion
+                }, null, 8, ["modelValue", "disabled"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.trigger_scrape_after,
+                  "onUpdate:modelValue": _cache[17] || (_cache[17] = ($event) => form.value.offline_download.trigger_scrape_after = $event),
+                  label: "完成后自动触发目录刮削",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.offline_download.enabled || !form.value.offline_download.watch_completion
+                }, null, 8, ["modelValue", "disabled"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.offline_download.delete_after_upload,
+                  "onUpdate:modelValue": _cache[18] || (_cache[18] = ($event) => form.value.offline_download.delete_after_upload = $event),
+                  label: "BT 桥接上传后删除本地文件",
+                  color: "warning",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.offline_download.enabled
+                }, null, 8, ["modelValue", "disabled"])
+              ]),
+              _createVNode(_component_VRow, {
+                dense: "",
+                class: "mt-3"
+              }, {
+                default: _withCtx(() => [
+                  _createVNode(_component_VCol, {
+                    cols: "12",
+                    md: "4"
+                  }, {
+                    default: _withCtx(() => [
+                      _createVNode(_component_VTextField, {
+                        modelValue: form.value.offline_download.default_storage,
+                        "onUpdate:modelValue": _cache[19] || (_cache[19] = ($event) => form.value.offline_download.default_storage = $event),
+                        label: "离线存储标识（留空用全局默认）",
+                        placeholder: "115-default",
+                        variant: "outlined",
+                        density: "compact",
+                        "hide-details": "auto"
+                      }, null, 8, ["modelValue"])
+                    ]),
+                    _: 1
+                  }),
+                  _createVNode(_component_VCol, {
+                    cols: "12",
+                    md: "8"
+                  }, {
+                    default: _withCtx(() => [
+                      _createVNode(_component_VTextField, {
+                        modelValue: form.value.offline_download.default_target_path,
+                        "onUpdate:modelValue": _cache[21] || (_cache[21] = ($event) => form.value.offline_download.default_target_path = $event),
+                        label: "默认离线保存目录",
+                        placeholder: "/media/Inbox",
+                        variant: "outlined",
+                        density: "compact",
+                        "hide-details": "auto"
+                      }, {
+                        "append-inner": _withCtx(() => [
+                          _createVNode(_component_VBtn, {
+                            icon: "mdi-cloud-outline",
+                            size: "x-small",
+                            variant: "text",
+                            title: "选择云盘目录",
+                            onClick: _cache[20] || (_cache[20] = _withModifiers(($event) => openPicker(
+                              "cloud",
+                              form.value.offline_download.default_target_path || "/",
+                              form.value.offline_download.default_storage || form.value.default_storage,
+                              "选择默认离线保存目录",
+                              (res) => {
+                                form.value.offline_download.default_target_path = res.path;
+                              }
+                            ), ["stop"]))
+                          })
+                        ]),
+                        _: 1
+                      }, 8, ["modelValue"])
+                    ]),
+                    _: 1
+                  })
+                ]),
+                _: 1
+              })
+            ]),
+            _createElementVNode("div", _hoisted_21, [
+              _cache[52] || (_cache[52] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "115 分享链直连转存", -1)),
+              _cache[53] || (_cache[53] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, "支持网页解析选转及消息通道发 115 分享链自动转存", -1)),
+              _createElementVNode("div", _hoisted_22, [
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.share_transfer.enabled,
+                  "onUpdate:modelValue": _cache[22] || (_cache[22] = ($event) => form.value.share_transfer.enabled = $event),
+                  label: "启用分享链转存",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact"
+                }, null, 8, ["modelValue"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.share_transfer.listen_user_message,
+                  "onUpdate:modelValue": _cache[23] || (_cache[23] = ($event) => form.value.share_transfer.listen_user_message = $event),
+                  label: "监听消息通道自动转存",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.share_transfer.enabled
+                }, null, 8, ["modelValue", "disabled"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.share_transfer.trigger_strm_after,
+                  "onUpdate:modelValue": _cache[24] || (_cache[24] = ($event) => form.value.share_transfer.trigger_strm_after = $event),
+                  label: "转存完成后自动生成 STRM",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact",
+                  disabled: !form.value.share_transfer.enabled
+                }, null, 8, ["modelValue", "disabled"])
+              ]),
+              _createVNode(_component_VRow, {
+                dense: "",
+                class: "mt-3"
+              }, {
+                default: _withCtx(() => [
+                  _createVNode(_component_VCol, {
+                    cols: "12",
+                    md: "8"
+                  }, {
+                    default: _withCtx(() => [
+                      _createVNode(_component_VTextField, {
+                        modelValue: form.value.share_transfer.default_target_path,
+                        "onUpdate:modelValue": _cache[26] || (_cache[26] = ($event) => form.value.share_transfer.default_target_path = $event),
+                        label: "默认转存网盘目录",
+                        placeholder: "/media/Inbox",
+                        variant: "outlined",
+                        density: "compact",
+                        "hide-details": "auto"
+                      }, {
+                        "append-inner": _withCtx(() => [
+                          _createVNode(_component_VBtn, {
+                            icon: "mdi-cloud-outline",
+                            size: "x-small",
+                            variant: "text",
+                            title: "选择云盘目录",
+                            onClick: _cache[25] || (_cache[25] = _withModifiers(($event) => openPicker(
+                              "cloud",
+                              form.value.share_transfer.default_target_path || "/",
+                              form.value.default_storage,
+                              "选择默认转存目录",
+                              (res) => {
+                                form.value.share_transfer.default_target_path = res.path;
+                              }
+                            ), ["stop"]))
+                          })
+                        ]),
+                        _: 1
+                      }, 8, ["modelValue"])
+                    ]),
+                    _: 1
+                  })
+                ]),
+                _: 1
+              })
+            ])
+          ])) : (_openBlock(), _createElementBlock("div", _hoisted_23, [
+            _createElementVNode("div", _hoisted_24, [
+              _cache[54] || (_cache[54] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "115 上传失败自动巡检与 CloudGuard 护盾", -1)),
+              _cache[55] || (_cache[55] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, "按冷却策略自动重试失败项，遇 CloudGuard 熔断自动暂停并告警", -1)),
+              _createElementVNode("div", _hoisted_25, [
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.upload_retry.enabled,
-                  "onUpdate:modelValue": _cache[13] || (_cache[13] = ($event) => form.value.upload_retry.enabled = $event),
-                  label: "启用定时巡检自动重试",
+                  "onUpdate:modelValue": _cache[27] || (_cache[27] = ($event) => form.value.upload_retry.enabled = $event),
+                  label: "启用定时巡检重试",
                   color: "primary",
                   "hide-details": "",
                   density: "compact"
                 }, null, 8, ["modelValue"]),
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.upload_retry.pause_on_cloud_guard,
-                  "onUpdate:modelValue": _cache[14] || (_cache[14] = ($event) => form.value.upload_retry.pause_on_cloud_guard = $event),
-                  label: "CloudGuard 风控熔断时暂停重试",
+                  "onUpdate:modelValue": _cache[28] || (_cache[28] = ($event) => form.value.upload_retry.pause_on_cloud_guard = $event),
+                  label: "风控熔断时暂停重试",
                   color: "primary",
                   "hide-details": "",
                   density: "compact"
                 }, null, 8, ["modelValue"]),
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.upload_retry.clear_attempts_before_retry,
-                  "onUpdate:modelValue": _cache[15] || (_cache[15] = ($event) => form.value.upload_retry.clear_attempts_before_retry = $event),
-                  label: "命中锁提示自动清理 attempts JSON",
+                  "onUpdate:modelValue": _cache[29] || (_cache[29] = ($event) => form.value.upload_retry.clear_attempts_before_retry = $event),
+                  label: "命中锁提示自动清 JSON",
                   color: "primary",
                   "hide-details": "",
                   density: "compact"
                 }, null, 8, ["modelValue"]),
                 _createVNode(_component_VSwitch, {
                   modelValue: form.value.upload_retry.force_retry,
-                  "onUpdate:modelValue": _cache[16] || (_cache[16] = ($event) => form.value.upload_retry.force_retry = $event),
-                  label: "常规重试附加 force=true",
+                  "onUpdate:modelValue": _cache[30] || (_cache[30] = ($event) => form.value.upload_retry.force_retry = $event),
+                  label: "常规重试附加 force",
                   color: "warning",
+                  "hide-details": "",
+                  density: "compact"
+                }, null, 8, ["modelValue"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.upload_retry.notify_on_retry,
+                  "onUpdate:modelValue": _cache[31] || (_cache[31] = ($event) => form.value.upload_retry.notify_on_retry = $event),
+                  label: "自动重试成功通知",
+                  color: "primary",
+                  "hide-details": "",
+                  density: "compact"
+                }, null, 8, ["modelValue"]),
+                _createVNode(_component_VSwitch, {
+                  modelValue: form.value.upload_retry.notify_on_manual_required,
+                  "onUpdate:modelValue": _cache[32] || (_cache[32] = ($event) => form.value.upload_retry.notify_on_manual_required = $event),
+                  label: "需人工核对首次告警",
+                  color: "primary",
                   "hide-details": "",
                   density: "compact"
                 }, null, 8, ["modelValue"])
@@ -1081,7 +1257,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.upload_retry.cron,
-                        "onUpdate:modelValue": _cache[17] || (_cache[17] = ($event) => form.value.upload_retry.cron = $event),
+                        "onUpdate:modelValue": _cache[33] || (_cache[33] = ($event) => form.value.upload_retry.cron = $event),
                         label: "巡检 Cron 表达式",
                         placeholder: "*/15 * * * *",
                         variant: "outlined",
@@ -1098,9 +1274,9 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.upload_retry.max_retries,
-                        "onUpdate:modelValue": _cache[18] || (_cache[18] = ($event) => form.value.upload_retry.max_retries = $event),
+                        "onUpdate:modelValue": _cache[34] || (_cache[34] = ($event) => form.value.upload_retry.max_retries = $event),
                         modelModifiers: { number: true },
-                        label: "单任务最大自动重试次数",
+                        label: "单任务最大重试次数",
                         type: "number",
                         variant: "outlined",
                         density: "compact",
@@ -1116,9 +1292,9 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.upload_retry.cooldown_minutes,
-                        "onUpdate:modelValue": _cache[19] || (_cache[19] = ($event) => form.value.upload_retry.cooldown_minutes = $event),
+                        "onUpdate:modelValue": _cache[35] || (_cache[35] = ($event) => form.value.upload_retry.cooldown_minutes = $event),
                         modelModifiers: { number: true },
-                        label: "同任务重试冷却(分钟)",
+                        label: "同任务重试冷却(分)",
                         type: "number",
                         variant: "outlined",
                         density: "compact",
@@ -1134,8 +1310,8 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.upload_retry.attempts_dir,
-                        "onUpdate:modelValue": _cache[20] || (_cache[20] = ($event) => form.value.upload_retry.attempts_dir = $event),
-                        label: "MediaVault 115 尝试锁目录",
+                        "onUpdate:modelValue": _cache[36] || (_cache[36] = ($event) => form.value.upload_retry.attempts_dir = $event),
+                        label: "115 尝试锁目录",
                         placeholder: "/opt/config/offline115-attempts",
                         variant: "outlined",
                         density: "compact",
@@ -1151,8 +1327,8 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     default: _withCtx(() => [
                       _createVNode(_component_VTextarea, {
                         modelValue: form.value.upload_retry.skip_keywords_regex,
-                        "onUpdate:modelValue": _cache[21] || (_cache[21] = ($event) => form.value.upload_retry.skip_keywords_regex = $event),
-                        label: "跳过自动重试的错误信息正则（命中则标为需人工核对）",
+                        "onUpdate:modelValue": _cache[37] || (_cache[37] = ($event) => form.value.upload_retry.skip_keywords_regex = $event),
+                        label: "跳过自动重试正则（命中标为需人工核对）",
                         rows: "2",
                         variant: "outlined",
                         density: "compact",
@@ -1163,238 +1339,17 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   })
                 ]),
                 _: 1
-              }),
-              _createElementVNode("div", _hoisted_20, [
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.upload_retry.notify_on_retry,
-                  "onUpdate:modelValue": _cache[22] || (_cache[22] = ($event) => form.value.upload_retry.notify_on_retry = $event),
-                  label: "自动重试成功时发送通知",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.upload_retry.notify_on_manual_required,
-                  "onUpdate:modelValue": _cache[23] || (_cache[23] = ($event) => form.value.upload_retry.notify_on_manual_required = $event),
-                  label: "需人工核对失败项首次告警",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"])
-              ])
-            ])
-          ])) : activeTab.value === "hooks" ? (_openBlock(), _createElementBlock("div", _hoisted_21, [
-            _createElementVNode("div", _hoisted_22, [
-              _cache[55] || (_cache[55] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "MoviePilot 原生「整理历史」路径联动", -1)),
-              _cache[56] || (_cache[56] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, " 在 MoviePilot 整理历史列表直接显示每条记录对应的 `[STRM]` 与 `[云盘]` 路径胶囊并支持一键复制。 ", -1)),
-              _createElementVNode("div", _hoisted_23, [
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.history_bridge.enabled,
-                  "onUpdate:modelValue": _cache[24] || (_cache[24] = ($event) => form.value.history_bridge.enabled = $event),
-                  label: "启用整理历史 STRM / 云盘路径展示",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.history_bridge.query_mv_fallback,
-                  "onUpdate:modelValue": _cache[25] || (_cache[25] = ($event) => form.value.history_bridge.query_mv_fallback = $event),
-                  label: "规则未命中时按 MediaVault 索引短缓存反查",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact",
-                  disabled: !form.value.history_bridge.enabled
-                }, null, 8, ["modelValue", "disabled"])
-              ])
-            ]),
-            _createElementVNode("div", _hoisted_24, [
-              _cache[57] || (_cache[57] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "媒体入库事件联动（TransferComplete 防抖聚合）", -1)),
-              _cache[58] || (_cache[58] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, " 若 MediaVault 目录监控已开启实时模式（realtime），无需勾选“触发目录监控增量同步”；开启时插件也会自动跳过实时监控规则，仅按命中的非实时规则索引精确同步，避免与写入稳定期冲突导致重复整理。 ", -1)),
-              _createElementVNode("div", _hoisted_25, [
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.transfer_hooks.enabled,
-                  "onUpdate:modelValue": _cache[26] || (_cache[26] = ($event) => form.value.transfer_hooks.enabled = $event),
-                  label: "启用入库联动",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.transfer_hooks.trigger_monitor_sync,
-                  "onUpdate:modelValue": _cache[27] || (_cache[27] = ($event) => form.value.transfer_hooks.trigger_monitor_sync = $event),
-                  label: "触发目录监控增量同步",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.transfer_hooks.trigger_strm_generate,
-                  "onUpdate:modelValue": _cache[28] || (_cache[28] = ($event) => form.value.transfer_hooks.trigger_strm_generate = $event),
-                  label: "按映射目录触发增量 STRM",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.transfer_hooks.strm_overwrite,
-                  "onUpdate:modelValue": _cache[29] || (_cache[29] = ($event) => form.value.transfer_hooks.strm_overwrite = $event),
-                  label: "覆盖已有 STRM",
-                  color: "warning",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.transfer_hooks.trigger_scrape,
-                  "onUpdate:modelValue": _cache[30] || (_cache[30] = ($event) => form.value.transfer_hooks.trigger_scrape = $event),
-                  label: "触发目录刮削",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"])
-              ])
-            ]),
-            _createElementVNode("div", _hoisted_26, [
-              _cache[59] || (_cache[59] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "删片 / 洗版清理联动（HistoryDeleted）", -1)),
-              _cache[60] || (_cache[60] = _createElementVNode("div", { class: "mv-cfg__section-desc" }, "默认仅触发安全扫描，扫描结果可在「STRM 体检与清理」页核对后再决定是否清理。", -1)),
-              _createElementVNode("div", _hoisted_27, [
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.delete_hooks.enabled,
-                  "onUpdate:modelValue": _cache[31] || (_cache[31] = ($event) => form.value.delete_hooks.enabled = $event),
-                  label: "启用删片联动",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.delete_hooks.trigger_cleanup_scan,
-                  "onUpdate:modelValue": _cache[32] || (_cache[32] = ($event) => form.value.delete_hooks.trigger_cleanup_scan = $event),
-                  label: "触发失效 STRM 清理扫描",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.delete_hooks.trigger_orphan_scan,
-                  "onUpdate:modelValue": _cache[33] || (_cache[33] = ($event) => form.value.delete_hooks.trigger_orphan_scan = $event),
-                  label: "触发网盘孤立索引扫描",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"])
-              ])
-            ])
-          ])) : (_openBlock(), _createElementBlock("div", _hoisted_28, [
-            _createElementVNode("div", _hoisted_29, [
-              _cache[61] || (_cache[61] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "Emby 增强后处理（入库聚合后自动触发）", -1)),
-              _createElementVNode("div", _hoisted_30, [
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.emby_hooks.enabled,
-                  "onUpdate:modelValue": _cache[34] || (_cache[34] = ($event) => form.value.emby_hooks.enabled = $event),
-                  label: "启用 Emby 后处理联动",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.emby_hooks.run_mediainfo,
-                  "onUpdate:modelValue": _cache[35] || (_cache[35] = ($event) => form.value.emby_hooks.run_mediainfo = $event),
-                  label: "提取缺失 MediaInfo",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.emby_hooks.run_thumbnail,
-                  "onUpdate:modelValue": _cache[36] || (_cache[36] = ($event) => form.value.emby_hooks.run_thumbnail = $event),
-                  label: "生成缺失缩略图",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.emby_hooks.run_intro_skip,
-                  "onUpdate:modelValue": _cache[37] || (_cache[37] = ($event) => form.value.emby_hooks.run_intro_skip = $event),
-                  label: "检测缺失片头片尾",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"])
-              ])
-            ]),
-            _createElementVNode("div", _hoisted_31, [
-              _cache[62] || (_cache[62] = _createElementVNode("div", { class: "mv-cfg__section-title" }, "115 分享链直连转存", -1)),
-              _createElementVNode("div", _hoisted_32, [
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.share_transfer.enabled,
-                  "onUpdate:modelValue": _cache[38] || (_cache[38] = ($event) => form.value.share_transfer.enabled = $event),
-                  label: "启用分享链转存",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"]),
-                _createVNode(_component_VSwitch, {
-                  modelValue: form.value.share_transfer.listen_user_message,
-                  "onUpdate:modelValue": _cache[39] || (_cache[39] = ($event) => form.value.share_transfer.listen_user_message = $event),
-                  label: "监听 MP 消息通道自动转存 115 分享链接",
-                  color: "primary",
-                  "hide-details": "",
-                  density: "compact"
-                }, null, 8, ["modelValue"])
-              ]),
-              _createVNode(_component_VRow, {
-                dense: "",
-                class: "mt-3"
-              }, {
-                default: _withCtx(() => [
-                  _createVNode(_component_VCol, {
-                    cols: "12",
-                    md: "8"
-                  }, {
-                    default: _withCtx(() => [
-                      _createVNode(_component_VTextField, {
-                        modelValue: form.value.share_transfer.default_target_path,
-                        "onUpdate:modelValue": _cache[41] || (_cache[41] = ($event) => form.value.share_transfer.default_target_path = $event),
-                        label: "默认转存网盘目录（留空使用 MediaVault 默认路径）",
-                        placeholder: "/media/Inbox",
-                        variant: "outlined",
-                        density: "compact",
-                        "hide-details": "auto"
-                      }, {
-                        "append-inner": _withCtx(() => [
-                          _createVNode(_component_VBtn, {
-                            icon: "mdi-cloud-outline",
-                            size: "x-small",
-                            variant: "text",
-                            title: "选择 115 网盘目录",
-                            onClick: _cache[40] || (_cache[40] = _withModifiers(($event) => openPicker(
-                              "cloud",
-                              form.value.share_transfer.default_target_path || "/",
-                              form.value.default_storage,
-                              "选择默认转存 115 目录",
-                              (res) => {
-                                form.value.share_transfer.default_target_path = res.path;
-                              }
-                            ), ["stop"]))
-                          })
-                        ]),
-                        _: 1
-                      }, 8, ["modelValue"])
-                    ]),
-                    _: 1
-                  })
-                ]),
-                _: 1
               })
             ])
           ])),
-          _createElementVNode("div", _hoisted_33, [
+          _createElementVNode("div", _hoisted_26, [
             !__props.embedded ? (_openBlock(), _createBlock(_component_VBtn, {
               key: 0,
               size: "small",
               variant: "text",
-              onClick: _cache[42] || (_cache[42] = ($event) => emit("close"))
+              onClick: _cache[38] || (_cache[38] = ($event) => emit("close"))
             }, {
-              default: _withCtx(() => [..._cache[63] || (_cache[63] = [
+              default: _withCtx(() => [..._cache[56] || (_cache[56] = [
                 _createTextVNode("取消", -1)
               ])]),
               _: 1
@@ -1407,7 +1362,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               class: "px-4",
               onClick: submit
             }, {
-              default: _withCtx(() => [..._cache[64] || (_cache[64] = [
+              default: _withCtx(() => [..._cache[57] || (_cache[57] = [
                 _createTextVNode(" 保存配置 ", -1)
               ])]),
               _: 1
@@ -1416,7 +1371,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
         ]),
         _createVNode(MvDirPickerDialog, {
           modelValue: picker.open,
-          "onUpdate:modelValue": _cache[43] || (_cache[43] = ($event) => picker.open = $event),
+          "onUpdate:modelValue": _cache[39] || (_cache[39] = ($event) => picker.open = $event),
           api: props.api,
           "plugin-id": props.pluginId,
           mode: picker.mode,
@@ -1431,6 +1386,6 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
   }
 });
 
-const Config = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-9fe6336a"]]);
+const Config = /* @__PURE__ */ _export_sfc(_sfc_main, [["__scopeId", "data-v-26243485"]]);
 
 export { MvDirPickerDialog as M, _export_sfc as _, Config as default };

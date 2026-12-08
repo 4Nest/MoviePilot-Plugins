@@ -9,10 +9,16 @@ from app.plugins.mediavaultbridge import MediaVaultBridge
 from app.plugins.mediavaultbridge.engine import (
     PathMappingRule,
     classify_failed_event,
+    diff_tracked_offline_tasks,
     evaluate_retry_candidates,
     extract_115_share_urls,
+    extract_info_hash_from_url,
+    extract_offline_urls,
+    find_cloud_move_source_rule,
+    is_monitor_busy,
     map_mp_path_to_mv,
-    select_monitor_sync_rule_indices,
+    resolve_cloud_dir_to_strm,
+    summarize_offline_tasks,
 )
 from app.schemas.types import EventType
 
@@ -128,31 +134,30 @@ def test_upload_retry_cycle_clears_lock_and_retries() -> None:
     assert plugin._send_notice.call_count == 2
 
 
-def test_delete_hook_and_user_message_share() -> None:
-    """删片事件与用户分享链消息应按开关调用对应 MediaVault 接口。"""
+def test_user_message_share_and_legacy_config_compat() -> None:
+    """用户分享链消息应按开关转存，且旧配置残留的 delete_hooks / emby_hooks 应平滑忽略不报错。"""
     plugin = MediaVaultBridge()
     plugin.init_plugin(
         {
             "enabled": True,
             "mv_url": "http://127.0.0.1:7811",
             "mv_api_key": "test-key",
-            "delete_hooks": {"enabled": True, "trigger_cleanup_scan": True, "trigger_orphan_scan": True},
+            "debounce_seconds": 30,
+            "transfer_hooks": {"enabled": True, "trigger_monitor_sync": True},
+            "delete_hooks": {"enabled": True, "trigger_cleanup_scan": True},
+            "emby_hooks": {"enabled": True, "run_mediainfo": True},
             "share_transfer": {"enabled": True, "listen_user_message": True, "default_target_path": "/media/Inbox"},
         }
     )
+    assert "transfer_hooks" not in plugin._config
+    assert "debounce_seconds" not in plugin._config
+    assert "delete_hooks" not in plugin._config
+    assert "emby_hooks" not in plugin._config
 
     fake_client = MagicMock()
     fake_client.is_configured.return_value = True
     plugin._build_client = MagicMock(return_value=fake_client)
     plugin._send_notice = MagicMock()
-
-    del_event = Event(
-        EventType.HistoryDeleted,
-        {"dest": "/media/link/Movie/Demo (2026)/demo.mkv"},
-    )
-    plugin.on_history_deleted(del_event)
-    fake_client.strm_cleanup_scan.assert_called_once()
-    fake_client.orphan_index_scan.assert_called_once()
 
     msg_event = Event(
         EventType.UserMessage,
@@ -408,92 +413,230 @@ def test_missing_source_file_never_auto_retries() -> None:
     assert [e["id"] for e in evaluated["manual_confirm"]] == [41801, 41807]
 
 
-def test_transfer_hook_skips_realtime_and_targets_exact_rule_idx() -> None:
-    """默认不触发冗余监控同步；开启时自动跳过实时监控规则且仅按命中的非实时规则索引精确同步。"""
-    monitor_cfg = {
+def test_offline_url_extraction_hash_and_cloud_strm_mapping() -> None:
+    """离线链接提取应自动过滤 115 分享链与聊天普通网址，并正确规范化 Base32/Hex 磁力 hash 及云盘到 STRM 映射。"""
+    raw_post = (
+        "片源推荐 https://example.com/file.mkv\n"
+        "磁力 magnet:?xt=urn:btih:3AD7D61B42B631FB3499E84CFB985305E5F3EDE6&dn=Demo\n"
+        "电驴 ed2k://|file|Demo.mkv|1024|AABBCCDD|/\n"
+        "115分享 https://115cdn.com/s/sw3abc12345\n"
+        "重复磁力 magnet:?xt=urn:btih:3ad7d61b42b631fb3499e84cfb985305e5f3ede6&dn=Demo"
+    )
+    all_urls = extract_offline_urls(raw_post, include_http=True)
+    assert len(all_urls) == 3
+    assert all_urls[0] == "https://example.com/file.mkv"
+    assert all_urls[1].startswith("magnet:?xt=urn:btih:3AD7D61B")
+    assert all_urls[2].startswith("ed2k://|file|")
+
+    strict_urls = extract_offline_urls(raw_post, include_http=False)
+    assert len(strict_urls) == 2
+    assert all(not u.startswith("https://") for u in strict_urls)
+
+    assert (
+        extract_info_hash_from_url("magnet:?xt=urn:btih:3AD7D61B42B631FB3499E84CFB985305E5F3EDE6&dn=x")
+        == "3ad7d61b42b631fb3499e84cfb985305e5f3ede6"
+    )
+    # 32 位 Base32（全 'A' 解码为 20 字节全 0）
+    assert extract_info_hash_from_url("magnet:?xt=urn:btih:" + ("A" * 32)) == "0" * 40
+
+    rules = [
+        PathMappingRule(mp_prefix="/media/link", mv_cloud_prefix="/media", mv_strm_prefix="/media/strm", storage="115-default"),
+        PathMappingRule(mp_prefix="/media/link/Anime", mv_cloud_prefix="/media/Anime", mv_strm_prefix="/media/strm/Anime", storage="115-default"),
+    ]
+    mapped = resolve_cloud_dir_to_strm("/media/Anime/新番/Season 01", rules, storage="115-default")
+    assert mapped == {
+        "storage": "115-default",
+        "cloud_dir": "/media/Anime/新番/Season 01",
+        "strm_dir": "/media/strm/Anime/新番/Season 01",
+        "matched_prefix": "/media/Anime",
+    }
+
+    summary = summarize_offline_tasks(
+        [
+            {"status": 0},
+            {"status": 1},
+            {"status": 2, "display_status": "finished"},
+            {"status": -1, "display_status": "failed"},
+        ]
+    )
+    assert summary == {"total": 4, "active": 2, "finished": 1, "failed": 1}
+
+
+def test_offline_download_api_message_watch_and_post_strm_linkage() -> None:
+    """离线下载应支持网页/消息提交、完成追踪后自动通知并按映射触发增量 STRM，及 CloudGuard 解除熔断与安全监控同步。"""
+    plugin = MediaVaultBridge()
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "mv_url": "http://127.0.0.1:7811",
+            "mv_api_key": "test-key",
+            "notify": True,
+            "path_mappings": [
+                {
+                    "mp_prefix": "/media/link",
+                    "mv_cloud_prefix": "/media",
+                    "mv_strm_prefix": "/media/strm",
+                    "storage": "115-default",
+                    "enabled": True,
+                }
+            ],
+            "offline_download": {
+                "enabled": True,
+                "listen_user_message": True,
+                "default_target_path": "/media/Inbox",
+                "watch_completion": True,
+                "notify_on_complete": True,
+                "trigger_strm_after": True,
+                "trigger_scrape_after": False,
+            },
+            "share_transfer": {
+                "enabled": True,
+                "listen_user_message": True,
+                "default_target_path": "/media/Inbox",
+                "trigger_strm_after": True,
+            },
+        }
+    )
+
+    fake_client = MagicMock()
+    fake_client.is_configured.return_value = True
+    fake_client.offline_add.return_value = {"ok": True}
+    fake_client.offline_quota.return_value = {"surplus": 2978, "count": 3000, "max_size": 500}
+    fake_client.offline_routes.return_value = {"drives": [{"slug": "115-default", "route": "native", "type": "115"}]}
+    fake_client.share_drives.return_value = {"drives": [{"slug": "115-default", "share_receive": True}]}
+    fake_client.monitor_config.return_value = {
+        "rules": [
+            {"enabled": True, "source_dir": "/media/link", "watch_mode": "realtime_performance"},
+            {"enabled": True, "source_dir": "/media/scan", "watch_mode": "scan"},
+        ]
+    }
+    plugin._build_client = MagicMock(return_value=fake_client)
+    plugin._send_notice = MagicMock()
+
+    ih = "3ad7d61b42b631fb3499e84cfb985305e5f3ede6"
+    magnet = f"magnet:?xt=urn:btih:{ih}&dn=DemoShow"
+
+    # 1. 消息通道自动识别磁力链接提交离线并登记追踪
+    plugin.on_user_message(Event(EventType.UserMessage, {"text": f"帮我离线一下 {magnet} 顺便看 https://example.com"}))
+    fake_client.offline_add.assert_called_once_with(
+        urls=magnet,
+        wp_path="/media/Inbox",
+        storage="115-default",
+        delete_after_upload=None,
+    )
+    assert ih in plugin._get_offline_tracker()
+
+    # 2. 巡检发现任务完成 → 发送完成通知 + 自动按映射生成 STRM
+    fake_client.offline_tasks.return_value = {
+        "tasks": [
+            {
+                "info_hash": ih,
+                "name": "DemoShow.S01",
+                "size": 1024 * 1024 * 1024,
+                "status": 2,
+                "display_status": "finished",
+                "status_text": "下载成功",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_count": 1,
+    }
+    watch_res = plugin.run_offline_watch_cycle(source="test")
+    assert watch_res["completed"] == 1
+    assert plugin._get_offline_tracker() == {}
+    fake_client.strm_generate.assert_called_once_with(
+        source_dir="/media/Inbox",
+        target_dir="/media/strm/Inbox",
+        cloud="115-default",
+        overwrite=False,
+    )
+
+    # 3. 验证离线 REST API（overview / delete / clear）与 CloudGuard 解除熔断
+    ov = plugin.api_offline_overview(storage="115-default", page=1)
+    assert ov.success is True
+    assert ov.data["summary"]["finished"] == 1
+
+    del_res = plugin.api_offline_delete(payload={"info_hash": ih, "del_source_file": True, "storage": "115-default"})
+    assert del_res.success is True
+    fake_client.offline_delete.assert_called_once_with(info_hash=ih, del_source_file=True, storage="115-default")
+
+    clr_res = plugin.api_offline_clear(payload={"flag": 0, "storage": "115-default"})
+    assert clr_res.success is True
+    fake_client.offline_clear.assert_called_once_with(flag=0, storage="115-default")
+
+    res_cg = plugin.api_cloud_guard_resume(payload={"slug": "115-default"})
+    assert res_cg.success is True
+    fake_client.cloud_guard_resume.assert_called_once_with(slug="115-default")
+
+    # 4. diff_tracked_offline_tasks 正确识别失败项
+    diff_fail = diff_tracked_offline_tasks(
+        {"abc": {"info_hash": "abc", "name": "Bad", "submitted_ts": 100.0}},
+        [{"info_hash": "abc", "name": "Bad", "status": -1, "display_status": "failed", "status_text": "离线失败"}],
+        now_ts=200.0,
+    )
+    assert len(diff_fail["failed"]) == 1 and diff_fail["remaining"] == {}
+
+
+def test_concurrency_guards_prevent_duplicate_organize_and_strm() -> None:
+    """全面防重护栏：MV 忙碌拦截清锁、尊重用户 skip_regex、拦截中转 move 目录生成 STRM。"""
+    # 1. 用户显式将“勿重复上传”加入 skip_regex 时，优先拦截为 manual_confirm 不绕过
+    ev_dup = {"id": 301, "file_name": "a.mkv", "message": "115 已接受上传请求，勿重复上传"}
+    cat, _ = classify_failed_event(
+        ev_dup,
+        skip_regex="勿重复上传|请先核对云盘文件",
+        clear_attempts_before_retry=True,
+    )
+    assert cat == "manual_confirm"
+
+    # 2. is_monitor_busy 正确识别忙碌态
+    busy, reason = is_monitor_busy({"processing": 1, "uploading_count": 0, "queued": 0})
+    assert busy is True and "处理中" in reason
+    idle, _ = is_monitor_busy({"processing": 0, "uploading_count": 0, "queued": 0, "active_uploads": [], "active_tasks": {}})
+    assert idle is False
+
+    # 3. find_cloud_move_source_rule 命中云盘 move 中转目录（如 /AnimeBT）
+    mv_cfg = {
         "rules": [
             {
                 "enabled": True,
-                "source_dir": "/media/link",
-                "target_dir": "/media",
-                "watch_mode": "realtime_performance",
-            },
-            {
-                "enabled": False,
-                "source_dir": "/media/disabled",
-                "target_dir": "/media",
-                "watch_mode": "scan",
-            },
-            {
-                "enabled": True,
-                "source_dir": "/media/scan_inbox",
-                "target_dir": "/media",
-                "watch_mode": "scan",
-            },
-            {
-                "enabled": True,
                 "source_dir": "/AnimeBT",
+                "cloud_source": True,
                 "target_dir": "/media/Anime",
+                "strm_dir": "/media/strm/Anime",
+                "mode": "move",
                 "watch_mode": "scan",
-            },
+            }
         ]
     }
+    assert find_cloud_move_source_rule("/AnimeBT/Season 1", mv_cfg) is not None
+    assert find_cloud_move_source_rule("/media/Anime", mv_cfg) is None
 
-    plan_rt = select_monitor_sync_rule_indices(
-        ["/media/link/Anime/Show/S01E01.mkv"],
-        monitor_cfg,
-        skip_realtime=True,
-    )
-    assert plan_rt["rule_indices"] == []
-    assert len(plan_rt["skipped_realtime"]) == 1
-    assert plan_rt["skipped_realtime"][0]["rule_idx"] == 0
-
-    plan_scan = select_monitor_sync_rule_indices(
-        [
-            "/media/link/Anime/Show/S01E01.mkv",
-            "/media/scan_inbox/Movie/Demo.mkv",
-        ],
-        monitor_cfg,
-        skip_realtime=True,
-    )
-    assert plan_scan["rule_indices"] == [2]
-    assert len(plan_scan["skipped_realtime"]) == 1
-
-    # 默认配置下 trigger_monitor_sync 为 False，且无其他入库动作时不启动防抖定时器
-    default_plugin = MediaVaultBridge()
-    default_plugin.init_plugin(
+    # 4. MV 忙碌时：自动巡检跳过清锁重传；中转目录拦截 strm_generate
+    plugin = MediaVaultBridge()
+    plugin.init_plugin(
         {
             "enabled": True,
             "mv_url": "http://127.0.0.1:7811",
             "mv_api_key": "test-key",
-        }
-    )
-    assert default_plugin._config["transfer_hooks"]["trigger_monitor_sync"] is False
-    default_plugin.on_transfer_complete(
-        Event(EventType.TransferComplete, {"dest": "/media/link/Anime/ep01.mkv"})
-    )
-    assert default_plugin._debounce_timer is None
-
-    # 即使旧配置显式开启 trigger_monitor_sync=True，命中实时规则也不调用 trigger-sync
-    legacy_plugin = MediaVaultBridge()
-    legacy_plugin.init_plugin(
-        {
-            "enabled": True,
-            "mv_url": "http://127.0.0.1:7811",
-            "mv_api_key": "test-key",
-            "transfer_hooks": {"enabled": True, "trigger_monitor_sync": True},
+            "upload_retry": {"clear_attempts_before_retry": True, "pause_on_cloud_guard": False},
         }
     )
     fake_client = MagicMock()
     fake_client.is_configured.return_value = True
-    fake_client.monitor_config.return_value = monitor_cfg
-    legacy_plugin._build_client = MagicMock(return_value=fake_client)
+    fake_client.monitor_config.return_value = mv_cfg
+    fake_client.monitor_status.return_value = {"processing": 0, "uploading_count": 1, "queued": 0}
+    fake_client.monitor_events.return_value = {"items": [ev_dup]}
+    plugin._build_client = MagicMock(return_value=fake_client)
+    plugin._send_notice = MagicMock()
 
-    legacy_plugin._pending_paths = ["/media/link/Anime/Show/S01E01.mkv"]
-    legacy_plugin._flush_pending_transfers()
-    fake_client.trigger_monitor_sync.assert_not_called()
+    retry_res = plugin.run_upload_retry_cycle(source="schedule")
+    assert retry_res["skipped_clear_busy"] is True
+    fake_client.clear_offline115_attempts.assert_not_called()
 
-    # 命中非实时规则时仅按精确 rule_idx=2 触发，绝不传 -1 波及 /AnimeBT
-    legacy_plugin._pending_paths = ["/media/scan_inbox/Movie/Demo.mkv"]
-    legacy_plugin._flush_pending_transfers()
-    fake_client.trigger_monitor_sync.assert_called_once_with(rule_idx=2, full=False)
+    strm_res = plugin.api_trigger_action(
+        payload={"action": "strm_generate", "source_dir": "/AnimeBT", "target_dir": "/media/strm/Anime"}
+    )
+    assert strm_res.success is False
+    assert "自动拦截" in strm_res.message
+    fake_client.strm_generate.assert_not_called()

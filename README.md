@@ -15,8 +15,8 @@
 | 插件 | 版本 | 说明 |
 |------|------|------|
 | [Emby 用户管理](plugins.v2/embyusermanager) | v1.3.0 | 管理 Emby 媒体服务器账号增删改查、登录准入黑白名单及普通用户订阅审批（含 Telegram 审批卡片交互） |
-| [保种删种管家](plugins.v2/seedcleaner) | v1.1.3 | 多维条件与正则清理规则、模拟干跑预览、磁盘低水位应急保盘，支持 qBittorrent 与 Transmission |
-| [MediaVault 联动管家](plugins.v2/mediavaultbridge) | v1.3.0 | 联动 MediaVault (Muvyo)：原生整理历史 `[STRM]`/`[云盘]` 路径展示、115 上传实时队列与 CloudGuard 风控熔断联动、可视化目录选择器、STRM 实时任务进度与体检/清理闭环、Emby 后处理与 115 分享链转存 |
+| [保种删种管家](plugins.v2/seedcleaner) | v1.1.4 | 多维条件与正则清理规则、模拟干跑预览、磁盘低水位应急保盘，支持 qBittorrent 与 Transmission |
+| [MediaVault 联动管家](plugins.v2/mediavaultbridge) | v1.4.0 | 联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存（支持消息自动投递与完成后自动 STRM）、整理历史 `[STRM]`/`[云盘]` 路径展示、115 上传队列与 CloudGuard 护盾、STRM 体检清理闭环 |
 
 ## 目录结构
 

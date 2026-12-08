@@ -10,8 +10,6 @@ interface PluginConfigForm {
   timeout: number
   notify: boolean
   default_storage: string
-  default_emby_slug: string
-  debounce_seconds: number
   path_mappings: PathMappingItem[]
   upload_retry: {
     enabled: boolean
@@ -30,29 +28,22 @@ interface PluginConfigForm {
     enabled: boolean
     query_mv_fallback: boolean
   }
-  transfer_hooks: {
-    enabled: boolean
-    trigger_monitor_sync: boolean
-    trigger_strm_generate: boolean
-    strm_overwrite: boolean
-    trigger_scrape: boolean
-  }
-  delete_hooks: {
-    enabled: boolean
-    trigger_cleanup_scan: boolean
-    trigger_orphan_scan: boolean
-  }
-  emby_hooks: {
-    enabled: boolean
-    run_mediainfo: boolean
-    run_thumbnail: boolean
-    run_intro_skip: boolean
-  }
   share_transfer: {
     enabled: boolean
     listen_user_message: boolean
     default_target_path: string
     trigger_strm_after: boolean
+  }
+  offline_download: {
+    enabled: boolean
+    listen_user_message: boolean
+    default_storage: string
+    default_target_path: string
+    delete_after_upload: boolean
+    watch_completion: boolean
+    notify_on_complete: boolean
+    trigger_strm_after: boolean
+    trigger_scrape_after: boolean
   }
 }
 
@@ -79,8 +70,6 @@ function defaultConfig(): PluginConfigForm {
     timeout: 20,
     notify: true,
     default_storage: '115-default',
-    default_emby_slug: 'emby-default',
-    debounce_seconds: 30,
     path_mappings: [
       {
         mp_prefix: '/media/link',
@@ -107,29 +96,22 @@ function defaultConfig(): PluginConfigForm {
       enabled: true,
       query_mv_fallback: true,
     },
-    transfer_hooks: {
-      enabled: true,
-      trigger_monitor_sync: false,
-      trigger_strm_generate: false,
-      strm_overwrite: false,
-      trigger_scrape: false,
-    },
-    delete_hooks: {
-      enabled: true,
-      trigger_cleanup_scan: true,
-      trigger_orphan_scan: false,
-    },
-    emby_hooks: {
-      enabled: false,
-      run_mediainfo: true,
-      run_thumbnail: false,
-      run_intro_skip: false,
-    },
     share_transfer: {
       enabled: true,
       listen_user_message: true,
       default_target_path: '',
       trigger_strm_after: false,
+    },
+    offline_download: {
+      enabled: true,
+      listen_user_message: true,
+      default_storage: '',
+      default_target_path: '',
+      delete_after_upload: false,
+      watch_completion: true,
+      notify_on_complete: true,
+      trigger_strm_after: false,
+      trigger_scrape_after: false,
     },
   }
 }
@@ -151,15 +133,13 @@ function mergeInitial(raw: any): PluginConfigForm {
       : base.path_mappings,
     upload_retry: { ...base.upload_retry, ...(raw.upload_retry || {}) },
     history_bridge: { ...base.history_bridge, ...(raw.history_bridge || {}) },
-    transfer_hooks: { ...base.transfer_hooks, ...(raw.transfer_hooks || {}) },
-    delete_hooks: { ...base.delete_hooks, ...(raw.delete_hooks || {}) },
-    emby_hooks: { ...base.emby_hooks, ...(raw.emby_hooks || {}) },
     share_transfer: { ...base.share_transfer, ...(raw.share_transfer || {}) },
+    offline_download: { ...base.offline_download, ...(raw.offline_download || {}) },
   }
 }
 
 const form = ref<PluginConfigForm>(mergeInitial(props.initialConfig))
-const activeTab = ref<'base' | 'retry' | 'hooks' | 'emby_share'>('base')
+const activeTab = ref<'base' | 'inbox' | 'retry'>('base')
 const testing = ref(false)
 const importingMappings = ref(false)
 const testResult = reactive<{ ok: boolean | null; msg: string }>({ ok: null, msg: '' })
@@ -250,7 +230,7 @@ async function importMappingsFromMv() {
         }
       }
       importMsg.ok = true
-      importMsg.msg = added > 0 ? `已导入 ${added} 条 MediaVault 监控规则` : '当前规则已与 MediaVault 保持同步'
+      importMsg.msg = added > 0 ? `已导入 ${added} 条 MediaVault 规则` : '当前规则已与 MediaVault 同步'
     } else {
       importMsg.ok = false
       importMsg.msg = res?.message || '导入失败，请先保存有效连接信息'
@@ -302,6 +282,7 @@ function submit() {
     </div>
 
     <div class="mv-cfg__inner">
+      <!-- 3 组高内聚分段切换 -->
       <div class="mv-cfg__tabs" role="tablist">
         <button
           type="button"
@@ -317,35 +298,24 @@ function submit() {
         <button
           type="button"
           role="tab"
+          :aria-selected="activeTab === 'inbox'"
+          class="mv-cfg__tab"
+          :class="{ 'is-active': activeTab === 'inbox' }"
+          @click="activeTab = 'inbox'"
+        >
+          <VIcon icon="mdi-cloud-download-outline" size="15" />
+          离线与转存
+        </button>
+        <button
+          type="button"
+          role="tab"
           :aria-selected="activeTab === 'retry'"
           class="mv-cfg__tab"
           :class="{ 'is-active': activeTab === 'retry' }"
           @click="activeTab = 'retry'"
         >
-          <VIcon icon="mdi-restart" size="15" />
-          115 重试与风控
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'hooks'"
-          class="mv-cfg__tab"
-          :class="{ 'is-active': activeTab === 'hooks' }"
-          @click="activeTab = 'hooks'"
-        >
-          <VIcon icon="mdi-auto-fix" size="15" />
-          联动与整理历史
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'emby_share'"
-          class="mv-cfg__tab"
-          :class="{ 'is-active': activeTab === 'emby_share' }"
-          @click="activeTab = 'emby_share'"
-        >
-          <VIcon icon="mdi-share-variant" size="15" />
-          Emby 与分享
+          <VIcon icon="mdi-shield-check-outline" size="15" />
+          上传重试与风控
         </button>
       </div>
 
@@ -385,16 +355,16 @@ function submit() {
                 v-model="form.mv_api_key"
                 label="API Key (X-API-Key)"
                 type="password"
-                placeholder="在 MediaVault 系统设置中生成的 API Key"
+                placeholder="MediaVault 系统设置生成的 API Key"
                 variant="outlined"
                 density="compact"
                 hide-details="auto"
               />
             </VCol>
-            <VCol cols="12" md="4">
+            <VCol cols="12" md="8">
               <VTextField
                 v-model="form.default_storage"
-                label="默认 115 存储标识"
+                label="默认云盘存储标识"
                 placeholder="115-default"
                 variant="outlined"
                 density="compact"
@@ -403,28 +373,8 @@ function submit() {
             </VCol>
             <VCol cols="12" md="4">
               <VTextField
-                v-model="form.default_emby_slug"
-                label="默认 Emby 实例标识"
-                placeholder="emby-default"
-                variant="outlined"
-                density="compact"
-                hide-details="auto"
-              />
-            </VCol>
-            <VCol cols="6" md="2">
-              <VTextField
-                v-model.number="form.debounce_seconds"
-                label="防抖(秒)"
-                type="number"
-                variant="outlined"
-                density="compact"
-                hide-details="auto"
-              />
-            </VCol>
-            <VCol cols="6" md="2">
-              <VTextField
                 v-model.number="form.timeout"
-                label="超时(秒)"
+                label="请求超时(秒)"
                 type="number"
                 variant="outlined"
                 density="compact"
@@ -454,13 +404,33 @@ function submit() {
           </div>
         </div>
 
-        <div class="mv-cfg__section">
+        <div class="mv-cfg__section mv-cfg__section--divided">
+          <div class="mv-cfg__section-title">原生「整理历史」路径桥接</div>
+          <div class="mv-cfg__section-desc">在 MoviePilot 整理历史展示 `[STRM]` 与 `[云盘]` 路径</div>
+          <div class="mv-switch-grid mt-3">
+            <VSwitch
+              v-model="form.history_bridge.enabled"
+              label="启用整理历史路径展示"
+              color="primary"
+              hide-details
+              density="compact"
+            />
+            <VSwitch
+              v-model="form.history_bridge.query_mv_fallback"
+              label="未命中规则时查 MV 索引兜底"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.history_bridge.enabled"
+            />
+          </div>
+        </div>
+
+        <div class="mv-cfg__section mv-cfg__section--divided">
           <div class="mv-cfg__section-head">
             <div>
-              <div class="mv-cfg__section-title">路径映射规则（MP 路径 → MediaVault 云盘 / STRM）</div>
-              <div class="mv-cfg__section-desc">
-                用于入库联动、删片扫描及 MoviePilot 原生「整理历史」反查 `[STRM]` 与 `[云盘]` 路径。
-              </div>
+              <div class="mv-cfg__section-title">路径映射规则</div>
+              <div class="mv-cfg__section-desc">MP 路径 → MediaVault 云盘与 STRM 前缀映射</div>
             </div>
             <div class="d-flex flex-wrap ga-2">
               <VBtn
@@ -491,7 +461,7 @@ function submit() {
               <VCol cols="12" md="3">
                 <VTextField
                   v-model="item.mp_prefix"
-                  label="MP 路径前缀"
+                  label="MP 前缀"
                   placeholder="/media/link"
                   variant="outlined"
                   density="compact"
@@ -512,9 +482,9 @@ function submit() {
                       icon="mdi-cloud-outline"
                       size="x-small"
                       variant="text"
-                      title="浏览 115 网盘目录"
+                      title="浏览云盘目录"
                       @click.stop="
-                        openPicker('cloud', item.mv_cloud_prefix || '/', item.storage, '选择 115 云盘前缀', res => {
+                        openPicker('cloud', item.mv_cloud_prefix || '/', item.storage, '选择云盘前缀', res => {
                           item.mv_cloud_prefix = res.path
                           if (res.storage) item.storage = res.storage
                         })
@@ -537,7 +507,7 @@ function submit() {
                       icon="mdi-folder-outline"
                       size="x-small"
                       variant="text"
-                      title="浏览 MediaVault 本地目录"
+                      title="浏览本地目录"
                       @click.stop="
                         openPicker('local', item.mv_strm_prefix || '/', item.storage, '选择 STRM 目录前缀', res => {
                           item.mv_strm_prefix = res.path
@@ -565,40 +535,225 @@ function submit() {
         </div>
       </div>
 
-      <!-- Tab 2: 115 重试与风控 -->
-      <div v-else-if="activeTab === 'retry'" class="mv-cfg__panel">
+      <!-- Tab 2: 离线与转存 -->
+      <div v-else-if="activeTab === 'inbox'" class="mv-cfg__panel">
         <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">115 上传失败自动巡检与 CloudGuard 风控联动</div>
-          <div class="mv-cfg__section-desc">
-            定时巡检失败事件并按冷却策略自动重试；开启风控联动后，若 MediaVault CloudGuard 触发熔断将自动暂停重试并推送告警。
+          <div class="mv-cfg__section-title">115 / 云盘离线下载联动</div>
+          <div class="mv-cfg__section-desc">消息通道自动识别磁力与电驴链接，支持完成后通知与自动出 STRM</div>
+
+          <div class="mv-switch-grid mt-3">
+            <VSwitch
+              v-model="form.offline_download.enabled"
+              label="启用离线下载联动"
+              color="primary"
+              hide-details
+              density="compact"
+            />
+            <VSwitch
+              v-model="form.offline_download.listen_user_message"
+              label="消息自动离线（仅磁力/电驴）"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled"
+            />
+            <VSwitch
+              v-model="form.offline_download.watch_completion"
+              label="追踪离线任务完成状态"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled"
+            />
+            <VSwitch
+              v-model="form.offline_download.notify_on_complete"
+              label="离线完成 / 失败推送通知"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+            />
+            <VSwitch
+              v-model="form.offline_download.trigger_strm_after"
+              label="完成后自动增量生成 STRM"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+            />
+            <VSwitch
+              v-model="form.offline_download.trigger_scrape_after"
+              label="完成后自动触发目录刮削"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
+            />
+            <VSwitch
+              v-model="form.offline_download.delete_after_upload"
+              label="BT 桥接上传后删除本地文件"
+              color="warning"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled"
+            />
           </div>
+
+          <VRow dense class="mt-3">
+            <VCol cols="12" md="4">
+              <VTextField
+                v-model="form.offline_download.default_storage"
+                label="离线存储标识（留空用全局默认）"
+                placeholder="115-default"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              />
+            </VCol>
+            <VCol cols="12" md="8">
+              <VTextField
+                v-model="form.offline_download.default_target_path"
+                label="默认离线保存目录"
+                placeholder="/media/Inbox"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              >
+                <template #append-inner>
+                  <VBtn
+                    icon="mdi-cloud-outline"
+                    size="x-small"
+                    variant="text"
+                    title="选择云盘目录"
+                    @click.stop="
+                      openPicker(
+                        'cloud',
+                        form.offline_download.default_target_path || '/',
+                        form.offline_download.default_storage || form.default_storage,
+                        '选择默认离线保存目录',
+                        res => {
+                          form.offline_download.default_target_path = res.path
+                        },
+                      )
+                    "
+                  />
+                </template>
+              </VTextField>
+            </VCol>
+          </VRow>
+        </div>
+
+        <div class="mv-cfg__section mv-cfg__section--divided">
+          <div class="mv-cfg__section-title">115 分享链直连转存</div>
+          <div class="mv-cfg__section-desc">支持网页解析选转及消息通道发 115 分享链自动转存</div>
+
+          <div class="mv-switch-grid mt-3">
+            <VSwitch
+              v-model="form.share_transfer.enabled"
+              label="启用分享链转存"
+              color="primary"
+              hide-details
+              density="compact"
+            />
+            <VSwitch
+              v-model="form.share_transfer.listen_user_message"
+              label="监听消息通道自动转存"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.share_transfer.enabled"
+            />
+            <VSwitch
+              v-model="form.share_transfer.trigger_strm_after"
+              label="转存完成后自动生成 STRM"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.share_transfer.enabled"
+            />
+          </div>
+
+          <VRow dense class="mt-3">
+            <VCol cols="12" md="8">
+              <VTextField
+                v-model="form.share_transfer.default_target_path"
+                label="默认转存网盘目录"
+                placeholder="/media/Inbox"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              >
+                <template #append-inner>
+                  <VBtn
+                    icon="mdi-cloud-outline"
+                    size="x-small"
+                    variant="text"
+                    title="选择云盘目录"
+                    @click.stop="
+                      openPicker(
+                        'cloud',
+                        form.share_transfer.default_target_path || '/',
+                        form.default_storage,
+                        '选择默认转存目录',
+                        res => {
+                          form.share_transfer.default_target_path = res.path
+                        },
+                      )
+                    "
+                  />
+                </template>
+              </VTextField>
+            </VCol>
+          </VRow>
+        </div>
+      </div>
+
+      <!-- Tab 3: 上传重试与风控 -->
+      <div v-else class="mv-cfg__panel">
+        <div class="mv-cfg__section">
+          <div class="mv-cfg__section-title">115 上传失败自动巡检与 CloudGuard 护盾</div>
+          <div class="mv-cfg__section-desc">按冷却策略自动重试失败项，遇 CloudGuard 熔断自动暂停并告警</div>
 
           <div class="mv-switch-grid mt-3">
             <VSwitch
               v-model="form.upload_retry.enabled"
-              label="启用定时巡检自动重试"
+              label="启用定时巡检重试"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.upload_retry.pause_on_cloud_guard"
-              label="CloudGuard 风控熔断时暂停重试"
+              label="风控熔断时暂停重试"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.upload_retry.clear_attempts_before_retry"
-              label="命中锁提示自动清理 attempts JSON"
+              label="命中锁提示自动清 JSON"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.upload_retry.force_retry"
-              label="常规重试附加 force=true"
+              label="常规重试附加 force"
               color="warning"
+              hide-details
+              density="compact"
+            />
+            <VSwitch
+              v-model="form.upload_retry.notify_on_retry"
+              label="自动重试成功通知"
+              color="primary"
+              hide-details
+              density="compact"
+            />
+            <VSwitch
+              v-model="form.upload_retry.notify_on_manual_required"
+              label="需人工核对首次告警"
+              color="primary"
               hide-details
               density="compact"
             />
@@ -618,7 +773,7 @@ function submit() {
             <VCol cols="6" md="4">
               <VTextField
                 v-model.number="form.upload_retry.max_retries"
-                label="单任务最大自动重试次数"
+                label="单任务最大重试次数"
                 type="number"
                 variant="outlined"
                 density="compact"
@@ -628,7 +783,7 @@ function submit() {
             <VCol cols="6" md="4">
               <VTextField
                 v-model.number="form.upload_retry.cooldown_minutes"
-                label="同任务重试冷却(分钟)"
+                label="同任务重试冷却(分)"
                 type="number"
                 variant="outlined"
                 density="compact"
@@ -638,7 +793,7 @@ function submit() {
             <VCol cols="12" class="mt-2">
               <VTextField
                 v-model="form.upload_retry.attempts_dir"
-                label="MediaVault 115 尝试锁目录"
+                label="115 尝试锁目录"
                 placeholder="/opt/config/offline115-attempts"
                 variant="outlined"
                 density="compact"
@@ -648,217 +803,12 @@ function submit() {
             <VCol cols="12" class="mt-2">
               <VTextarea
                 v-model="form.upload_retry.skip_keywords_regex"
-                label="跳过自动重试的错误信息正则（命中则标为需人工核对）"
+                label="跳过自动重试正则（命中标为需人工核对）"
                 rows="2"
                 variant="outlined"
                 density="compact"
                 hide-details="auto"
               />
-            </VCol>
-          </VRow>
-
-          <div class="mv-switch-grid mt-3">
-            <VSwitch
-              v-model="form.upload_retry.notify_on_retry"
-              label="自动重试成功时发送通知"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.upload_retry.notify_on_manual_required"
-              label="需人工核对失败项首次告警"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 3: 联动与整理历史 -->
-      <div v-else-if="activeTab === 'hooks'" class="mv-cfg__panel">
-        <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">MoviePilot 原生「整理历史」路径联动</div>
-          <div class="mv-cfg__section-desc">
-            在 MoviePilot 整理历史列表直接显示每条记录对应的 `[STRM]` 与 `[云盘]` 路径胶囊并支持一键复制。
-          </div>
-          <div class="mv-switch-grid mt-3">
-            <VSwitch
-              v-model="form.history_bridge.enabled"
-              label="启用整理历史 STRM / 云盘路径展示"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.history_bridge.query_mv_fallback"
-              label="规则未命中时按 MediaVault 索引短缓存反查"
-              color="primary"
-              hide-details
-              density="compact"
-              :disabled="!form.history_bridge.enabled"
-            />
-          </div>
-        </div>
-
-        <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">媒体入库事件联动（TransferComplete 防抖聚合）</div>
-          <div class="mv-cfg__section-desc">
-            若 MediaVault 目录监控已开启实时模式（realtime），无需勾选“触发目录监控增量同步”；开启时插件也会自动跳过实时监控规则，仅按命中的非实时规则索引精确同步，避免与写入稳定期冲突导致重复整理。
-          </div>
-          <div class="mv-switch-grid mt-3">
-            <VSwitch
-              v-model="form.transfer_hooks.enabled"
-              label="启用入库联动"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.transfer_hooks.trigger_monitor_sync"
-              label="触发目录监控增量同步"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.transfer_hooks.trigger_strm_generate"
-              label="按映射目录触发增量 STRM"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.transfer_hooks.strm_overwrite"
-              label="覆盖已有 STRM"
-              color="warning"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.transfer_hooks.trigger_scrape"
-              label="触发目录刮削"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-          </div>
-        </div>
-
-        <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">删片 / 洗版清理联动（HistoryDeleted）</div>
-          <div class="mv-cfg__section-desc">默认仅触发安全扫描，扫描结果可在「STRM 体检与清理」页核对后再决定是否清理。</div>
-          <div class="mv-switch-grid mt-3">
-            <VSwitch
-              v-model="form.delete_hooks.enabled"
-              label="启用删片联动"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.delete_hooks.trigger_cleanup_scan"
-              label="触发失效 STRM 清理扫描"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.delete_hooks.trigger_orphan_scan"
-              label="触发网盘孤立索引扫描"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 4: Emby 与分享 -->
-      <div v-else class="mv-cfg__panel">
-        <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">Emby 增强后处理（入库聚合后自动触发）</div>
-          <div class="mv-switch-grid mt-3">
-            <VSwitch
-              v-model="form.emby_hooks.enabled"
-              label="启用 Emby 后处理联动"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.emby_hooks.run_mediainfo"
-              label="提取缺失 MediaInfo"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.emby_hooks.run_thumbnail"
-              label="生成缺失缩略图"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.emby_hooks.run_intro_skip"
-              label="检测缺失片头片尾"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-          </div>
-        </div>
-
-        <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">115 分享链直连转存</div>
-          <div class="mv-switch-grid mt-3">
-            <VSwitch
-              v-model="form.share_transfer.enabled"
-              label="启用分享链转存"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
-              v-model="form.share_transfer.listen_user_message"
-              label="监听 MP 消息通道自动转存 115 分享链接"
-              color="primary"
-              hide-details
-              density="compact"
-            />
-          </div>
-          <VRow dense class="mt-3">
-            <VCol cols="12" md="8">
-              <VTextField
-                v-model="form.share_transfer.default_target_path"
-                label="默认转存网盘目录（留空使用 MediaVault 默认路径）"
-                placeholder="/media/Inbox"
-                variant="outlined"
-                density="compact"
-                hide-details="auto"
-              >
-                <template #append-inner>
-                  <VBtn
-                    icon="mdi-cloud-outline"
-                    size="x-small"
-                    variant="text"
-                    title="选择 115 网盘目录"
-                    @click.stop="
-                      openPicker(
-                        'cloud',
-                        form.share_transfer.default_target_path || '/',
-                        form.default_storage,
-                        '选择默认转存 115 目录',
-                        res => {
-                          form.share_transfer.default_target_path = res.path
-                        },
-                      )
-                    "
-                  />
-                </template>
-              </VTextField>
             </VCol>
           </VRow>
         </div>
@@ -973,14 +923,17 @@ function submit() {
 .mv-cfg__panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
 }
 
+/* 弹窗内部脱套娃：采用留白 + 1px 发丝线分区，不套实线卡片框 */
 .mv-cfg__section {
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: rgb(var(--v-theme-surface));
-  border: 1px solid var(--mp-border-card, rgba(var(--v-theme-on-surface), 0.08));
+  padding: 2px 0;
+}
+
+.mv-cfg__section--divided {
+  padding-top: 16px;
+  border-top: 1px solid var(--mp-hairline, rgba(var(--v-theme-on-surface), 0.08));
 }
 
 .mv-cfg__section-head {
@@ -1004,14 +957,14 @@ function submit() {
   color: rgba(var(--v-theme-on-surface), 0.6);
 }
 
+/* L2 无框凹槽浅底 */
 .mv-switch-grid {
   display: grid;
   align-items: center;
   gap: 6px 14px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
 }
 
@@ -1028,10 +981,9 @@ function submit() {
 }
 
 .mv-cfg__map-row {
-  padding: 10px;
-  border-radius: 8px;
-  background: var(--mp-item-bg, rgba(var(--v-theme-on-surface), 0.025));
-  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.07));
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
   margin-top: 8px;
 }
 
@@ -1039,7 +991,8 @@ function submit() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mp-hairline, rgba(var(--v-theme-on-surface), 0.08));
 }
 
 @media (max-width: 640px) {

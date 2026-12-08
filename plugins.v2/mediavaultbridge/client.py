@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from app.utils.http import RequestUtils
 
@@ -114,10 +114,6 @@ class MediaVaultClient:
         """获取已配置的云盘实例列表。"""
         return self.request("GET", "/cloud-drive/instances") or {}
 
-    def media_servers(self) -> Dict[str, Any]:
-        """获取已配置的媒体服务器实例列表。"""
-        return self.request("GET", "/media-server/instances") or {}
-
     # ── 115 上传监控与失败重试 ────────────────────────────────────────────────
 
     def today_upload(self) -> Dict[str, Any]:
@@ -158,6 +154,95 @@ class MediaVaultClient:
     def cloud_guard_events(self, limit: int = 30) -> Any:
         """获取 CloudGuard 最近风控/限流事件。"""
         return self.request("GET", "/cloud-guard/events", params={"limit": limit})
+
+    def cloud_guard_resume(self, slug: str) -> Any:
+        """手动解除指定云盘实例的 CloudGuard 熔断状态。"""
+        clean_slug = quote(str(slug or "").strip(), safe="")
+        return self.request("POST", f"/cloud-guard/breaker/{clean_slug}/resume", payload={})
+
+    # ── 115 / 云盘离线下载 ───────────────────────────────────────────────────
+
+    def offline_routes(self) -> Dict[str, Any]:
+        """获取各云盘实例的离线下载通道（原生 115 / BT 桥接）与默认路径。"""
+        return self.request("GET", "/files/115/offline/routes") or {}
+
+    def offline_quota(self, storage: str = "115-default") -> Dict[str, Any]:
+        """获取指定 115 实例的离线下载配额信息。"""
+        return self.request("GET", "/files/115/offline/quota", params={"storage": storage}) or {}
+
+    def offline_tasks(
+        self,
+        storage: str = "115-default",
+        page: int = 1,
+    ) -> Dict[str, Any]:
+        """分页查询离线下载任务列表。"""
+        params: Dict[str, Any] = {"page": max(1, int(page or 1))}
+        if storage:
+            params["storage"] = storage
+        return self.request("GET", "/files/115/offline/tasks", params=params) or {}
+
+    def offline_add(
+        self,
+        urls: str,
+        wp_path: str = "",
+        storage: str = "115-default",
+        delete_after_upload: Optional[bool] = None,
+    ) -> Any:
+        """添加磁力/电驴/HTTP/FTP 离线下载任务。"""
+        payload: Dict[str, Any] = {"urls": urls}
+        if wp_path:
+            payload["wp_path"] = wp_path
+        if storage:
+            payload["storage"] = storage
+        if delete_after_upload is not None:
+            payload["delete_after_upload"] = bool(delete_after_upload)
+        return self.request("POST", "/files/115/offline/add", payload=payload, timeout=45)
+
+    def offline_delete(
+        self,
+        info_hash: str,
+        del_source_file: Optional[bool] = None,
+        storage: str = "115-default",
+    ) -> Any:
+        """删除指定离线下载任务（可选同时删除云盘/本地源文件）。"""
+        payload: Dict[str, Any] = {"info_hash": info_hash}
+        if del_source_file is not None:
+            payload["del_source_file"] = bool(del_source_file)
+        if storage:
+            payload["storage"] = storage
+        return self.request("POST", "/files/115/offline/delete", payload=payload, timeout=30)
+
+    def offline_clear(
+        self,
+        flag: int = 0,
+        storage: str = "115-default",
+    ) -> Any:
+        """按清理策略 flag 批量清空离线任务。"""
+        payload: Dict[str, Any] = {"flag": int(flag)}
+        if storage:
+            payload["storage"] = storage
+        return self.request("POST", "/files/115/offline/clear", payload=payload, timeout=30)
+
+    def bt_downloader_status(self) -> Dict[str, Any]:
+        """获取 MediaVault BT 下载器桥接状态。"""
+        return self.request("GET", "/bt-downloader/status") or {}
+
+    # ── Webhook 删片二次确认 ─────────────────────────────────────────────────
+
+    def webhook_delete_confirms(self) -> Dict[str, Any]:
+        """获取 Emby Webhook 待确认删片列表。"""
+        return self.request("GET", "/webhook/delete-confirms") or {}
+
+    def webhook_delete_confirm(self, token: str, file_id: str = "") -> Any:
+        """确认执行 Emby Webhook 删片任务。"""
+        payload: Dict[str, Any] = {"token": token}
+        if file_id:
+            payload["file_id"] = file_id
+        return self.request("POST", "/webhook/delete-confirms/confirm", payload=payload, timeout=30)
+
+    def webhook_delete_reject(self, token: str) -> Any:
+        """拒绝并取消 Emby Webhook 删片任务。"""
+        return self.request("POST", "/webhook/delete-confirms/reject", payload={"token": token})
 
     def browse_cloud(
         self,
@@ -206,14 +291,6 @@ class MediaVaultClient:
         if force:
             payload["force"] = True
         return self.request("POST", "/monitor/events/batch-retry", payload=payload)
-
-    def trigger_monitor_sync(self, rule_idx: int = -1, full: bool = False) -> Any:
-        """触发目录监控增量或全量同步。"""
-        return self.request(
-            "POST",
-            "/monitor/trigger-sync",
-            params={"rule_idx": rule_idx, "full": "true" if full else "false"},
-        )
 
     def upload_records(
         self,
@@ -386,71 +463,6 @@ class MediaVaultClient:
         """查询网盘孤立索引扫描状态。"""
         return self.request("GET", "/orphan-index/status", params={"storage": storage}) or {}
 
-    # ── Emby 增强后处理 ───────────────────────────────────────────────────────
-
-    def emby_mediainfo_status(self) -> Dict[str, Any]:
-        """获取 Emby MediaInfo 提取模块状态。"""
-        return self.request("GET", "/emby-mediainfo") or {}
-
-    def emby_mediainfo_run(self, scope: str = "missing") -> Any:
-        """触发 Emby MediaInfo 提取任务。"""
-        return self.request("POST", "/emby-mediainfo/run", payload={"scope": scope})
-
-    def emby_mediainfo_retry(self) -> Any:
-        """重试失败的 Emby MediaInfo 提取任务。"""
-        return self.request("POST", "/emby-mediainfo/failures/retry")
-
-    def emby_mediainfo_stop(self) -> Any:
-        """停止正在运行的 Emby MediaInfo 提取任务。"""
-        return self.request("POST", "/emby-mediainfo/stop")
-
-    def emby_mediainfo_failures(self) -> Any:
-        """查询 Emby MediaInfo 提取失败明细。"""
-        return self.request("GET", "/emby-mediainfo/failures")
-
-    def emby_thumbnail_status(self) -> Dict[str, Any]:
-        """获取 Emby 缩略图生成模块状态。"""
-        return self.request("GET", "/emby-thumbnail") or {}
-
-    def emby_thumbnail_run(self, scope: str = "missing") -> Any:
-        """触发 Emby 缩略图生成任务。"""
-        return self.request("POST", "/emby-thumbnail/run", payload={"scope": scope})
-
-    def emby_thumbnail_retry(self) -> Any:
-        """重试失败的 Emby 缩略图生成任务。"""
-        return self.request("POST", "/emby-thumbnail/failures/retry")
-
-    def emby_thumbnail_stop(self) -> Any:
-        """停止正在运行的 Emby 缩略图生成任务。"""
-        return self.request("POST", "/emby-thumbnail/stop")
-
-    def emby_thumbnail_failures(self) -> Any:
-        """查询 Emby 缩略图生成失败明细。"""
-        return self.request("GET", "/emby-thumbnail/failures")
-
-    def emby_intro_skip_status(self) -> Dict[str, Any]:
-        """获取 Emby 片头片尾跳过检测模块状态。"""
-        return self.request("GET", "/emby-intro-skip") or {}
-
-    def emby_intro_skip_cancel(self) -> Any:
-        """取消正在运行的 Emby 片头片尾检测任务。"""
-        return self.request("POST", "/emby-intro-skip/cancel")
-
-    def emby_intro_skip_detect(
-        self,
-        server_slug: str = "emby-default",
-        series_id: Optional[str] = None,
-        only_missing: bool = True,
-    ) -> Any:
-        """触发 Emby 片头片尾检测。"""
-        payload: Dict[str, Any] = {
-            "server_slug": server_slug,
-            "only_missing": bool(only_missing),
-        }
-        if series_id:
-            payload["series_id"] = series_id
-        return self.request("POST", "/emby-intro-skip/detect", payload=payload)
-
     # ── 115 分享链转存 ────────────────────────────────────────────────────────
 
     def share_drives(self) -> Dict[str, Any]:
@@ -461,22 +473,47 @@ class MediaVaultClient:
         """解析 115 分享链接信息。"""
         return self.request("POST", "/share-transfer/parse", payload={"share_url": share_url}) or {}
 
+    def share_browse(
+        self,
+        share_code: str,
+        receive_code: str = "",
+        cid: str = "",
+        storage: str = "115-default",
+        offset: int = 0,
+        limit: int = 500,
+    ) -> Dict[str, Any]:
+        """浏览 115 分享链接内的文件目录。"""
+        payload: Dict[str, Any] = {
+            "share_code": share_code,
+            "receive_code": receive_code,
+            "cid": cid,
+            "offset": offset,
+            "limit": limit,
+            "storage": storage,
+        }
+        return self.request("POST", "/share-transfer/browse", payload=payload, timeout=30) or {}
+
     def share_receive(
         self,
-        share_url: str,
+        share_url: str = "",
         target_path: str = "",
         storage: str = "115-default",
         receive_code: str = "",
+        share_code: str = "",
+        file_ids: Optional[List[str]] = None,
     ) -> Any:
-        """执行 115 分享链接转存到指定目录。"""
-        payload: Dict[str, Any] = {
-            "share_url": share_url,
-            "storage": storage,
-        }
+        """执行 115 分享链接转存到指定目录（支持整链或指定 file_ids）。"""
+        payload: Dict[str, Any] = {"storage": storage}
+        if share_url:
+            payload["share_url"] = share_url
+        if share_code:
+            payload["share_code"] = share_code
         if target_path:
             payload["target_path"] = target_path
         if receive_code:
             payload["receive_code"] = receive_code
+        if file_ids:
+            payload["file_ids"] = [str(fid) for fid in file_ids if fid]
         return self.request("POST", "/share-transfer/receive", payload=payload, timeout=45)
 
     def share_records(self, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
@@ -489,6 +526,10 @@ class MediaVaultClient:
             )
             or {}
         )
+
+    def share_delete_record(self, record_id: Any) -> Any:
+        """删除单条 115 分享转存历史记录。"""
+        return self.request("DELETE", f"/share-transfer/records/{record_id}")
 
     def test_connection(self) -> Tuple[bool, str, Dict[str, Any]]:
         """测试 MediaVault 连通性与 API Key 有效性。"""

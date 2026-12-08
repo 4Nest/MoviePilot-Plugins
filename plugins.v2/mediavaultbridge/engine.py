@@ -1,6 +1,7 @@
-"""MediaVault 联动纯逻辑引擎：路径映射、失败上传重试评估与分享链提取。"""
+"""MediaVault 联动纯逻辑引擎：路径映射、失败上传重试评估、分享链与离线下载解析。"""
 from __future__ import annotations
 
+import base64
 import re
 import time
 from dataclasses import asdict, dataclass
@@ -24,6 +25,17 @@ _RECEIVE_CODE_PATTERN = re.compile(
     r"(?:访问码|提取码|密码|code)[：:\s]*([A-Za-z0-9]{4})",
     re.IGNORECASE,
 )
+_OFFLINE_STRICT_PATTERN = re.compile(
+    r"(magnet:\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\s\"'<>，。；]*|ed2k://\|file\|[^\s\"'<>]+)",
+    re.IGNORECASE,
+)
+_OFFLINE_ANY_PATTERN = re.compile(
+    r"(magnet:\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\s\"'<>，。；]*|"
+    r"ed2k://\|file\|[^\s\"'<>]+|"
+    r"(?:https?|ftp|thunder)://[^\s\"'<>，。；]+)",
+    re.IGNORECASE,
+)
+_BTIH_PATTERN = re.compile(r"xt=urn:btih:([A-Za-z0-9]{32,40})", re.IGNORECASE)
 
 
 def normalize_posix_path(path: str) -> str:
@@ -217,91 +229,6 @@ def extract_monitor_mapping_rules(
     return extracted
 
 
-def select_monitor_sync_rule_indices(
-    paths: List[str],
-    monitor_config: Dict[str, Any],
-    skip_realtime: bool = True,
-) -> Dict[str, Any]:
-    """
-    按入库路径匹配 MediaVault 启用的监控规则索引，跳过实时监控规则以避免与写入稳定期竞态重复整理。
-
-    返回:
-        - rule_indices: 需要触发单规则同步的规则下标列表（去重保序）
-        - skipped_realtime: 因命中实时监控（realtime*）而安全跳过的规则详情列表
-        - unmatched_paths: 未命中任何启用监控规则的路径列表
-    """
-    raw_rules = monitor_config.get("rules") if isinstance(monitor_config, dict) else None
-    if not isinstance(raw_rules, list) or not raw_rules:
-        valid_paths = [
-            normalize_posix_path(p)
-            for p in paths
-            if p and str(p).strip() and str(p).strip() != "(unknown)"
-        ]
-        return {
-            "rule_indices": [],
-            "skipped_realtime": [],
-            "unmatched_paths": valid_paths,
-        }
-
-    indexed_rules: List[Tuple[int, str, str]] = []
-    for idx, item in enumerate(raw_rules):
-        if not isinstance(item, dict) or not item.get("enabled"):
-            continue
-        src = normalize_posix_path(item.get("source_dir") or "")
-        if not src:
-            continue
-        watch_mode = str(item.get("watch_mode") or "").strip().lower()
-        indexed_rules.append((idx, src, watch_mode))
-
-    # 最长前缀优先匹配
-    indexed_rules.sort(key=lambda r: len(r[1]), reverse=True)
-
-    rule_indices: List[int] = []
-    seen_sync_idx = set()
-    skipped_realtime: List[Dict[str, Any]] = []
-    seen_skipped_idx = set()
-    unmatched_paths: List[str] = []
-
-    for raw_path in paths:
-        if not raw_path or str(raw_path).strip() == "(unknown)":
-            continue
-        norm = normalize_posix_path(raw_path)
-        if not norm:
-            continue
-        matched: Optional[Tuple[int, str, str]] = None
-        for entry in indexed_rules:
-            prefix = entry[1]
-            if norm == prefix or norm.startswith(f"{prefix}/"):
-                matched = entry
-                break
-        if matched is None:
-            unmatched_paths.append(norm)
-            continue
-
-        rule_idx, src_dir, watch_mode = matched
-        if skip_realtime and watch_mode.startswith("realtime"):
-            if rule_idx not in seen_skipped_idx:
-                seen_skipped_idx.add(rule_idx)
-                skipped_realtime.append(
-                    {
-                        "rule_idx": rule_idx,
-                        "source_dir": src_dir,
-                        "watch_mode": watch_mode,
-                    }
-                )
-            continue
-
-        if rule_idx not in seen_sync_idx:
-            seen_sync_idx.add(rule_idx)
-            rule_indices.append(rule_idx)
-
-    return {
-        "rule_indices": rule_indices,
-        "skipped_realtime": skipped_realtime,
-        "unmatched_paths": unmatched_paths,
-    }
-
-
 def extract_cloud_guard_risk(guard_overview: Dict[str, Any]) -> Dict[str, Any]:
     """解析 MediaVault CloudGuard 总览，判定是否存在风控/限流熔断风险。"""
     if not isinstance(guard_overview, dict):
@@ -331,12 +258,74 @@ def extract_cloud_guard_risk(guard_overview: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def is_monitor_busy(monitor_status: Dict[str, Any]) -> Tuple[bool, str]:
+    """判定 MediaVault 目录监控当前是否有任务正在运行、上传或排队，避免并发清锁或重入同步。"""
+    if not isinstance(monitor_status, dict):
+        return False, ""
+    processing = int(monitor_status.get("processing") or monitor_status.get("processing_count") or 0)
+    uploading = int(monitor_status.get("uploading_count") or 0)
+    queued = int(monitor_status.get("queued") or monitor_status.get("queue_size") or 0)
+    active_uploads = monitor_status.get("active_uploads")
+    active_tasks = monitor_status.get("active_tasks")
+    active_upload_cnt = len(active_uploads) if isinstance(active_uploads, list) else 0
+    active_task_cnt = len(active_tasks) if isinstance(active_tasks, (dict, list)) else 0
+
+    parts: List[str] = []
+    if processing > 0:
+        parts.append(f"处理中 {processing}")
+    if uploading > 0 or active_upload_cnt > 0:
+        parts.append(f"上传中 {max(uploading, active_upload_cnt)}")
+    if active_task_cnt > 0:
+        parts.append(f"活跃任务 {active_task_cnt}")
+    if queued > 0:
+        parts.append(f"排队 {queued}")
+    if parts:
+        return True, " / ".join(parts)
+    return False, ""
+
+
+def find_cloud_move_source_rule(
+    cloud_dir: str,
+    monitor_config: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """
+    检查指定云盘目录是否命中 MediaVault 启用中的“云盘移动整理源目录”（cloud_source=True 且 mode='move'）。
+
+    这类目录（如 /AnimeBT）属于待 MV 自动识别重命名并移走的中转目录，直接生成 STRM 会产生死链与重复条目。
+    """
+    norm = normalize_posix_path(cloud_dir)
+    if not norm or not isinstance(monitor_config, dict):
+        return None
+    raw_rules = monitor_config.get("rules")
+    if not isinstance(raw_rules, list):
+        return None
+
+    for idx, item in enumerate(raw_rules):
+        if not isinstance(item, dict) or not item.get("enabled"):
+            continue
+        if not item.get("cloud_source"):
+            continue
+        if str(item.get("mode") or "").strip().lower() != "move":
+            continue
+        src = normalize_posix_path(item.get("source_dir") or "")
+        if not src:
+            continue
+        if norm == src or norm.startswith(f"{src}/"):
+            return {
+                "rule_idx": idx,
+                "source_dir": src,
+                "target_dir": normalize_posix_path(item.get("target_dir") or ""),
+                "strm_dir": normalize_posix_path(item.get("strm_dir") or ""),
+            }
+    return None
+
+
 def classify_failed_event(
     event: Dict[str, Any],
     skip_regex: str = DEFAULT_SKIP_RETRY_KEYWORDS,
     clear_attempts_before_retry: bool = True,
 ) -> Tuple[str, str]:
-    """判定失败上传事件为常规可重试、需清锁后重传或需人工核对。"""
+    """判定失败上传事件为常规可重试、需清锁后重传或需人工核对（优先尊重用户显式 skip_regex）。"""
     msg = str(
         event.get("error")
         or event.get("message")
@@ -345,16 +334,16 @@ def classify_failed_event(
     ).strip()
     if re.search(DEFAULT_MISSING_SOURCE_KEYWORDS, msg, re.IGNORECASE):
         return "manual_confirm", "本地源文件已不存在（可能已被移走或删除），跳过自动重试"
-    if re.search(DEFAULT_LOCK_RETRY_KEYWORDS, msg, re.IGNORECASE):
-        if clear_attempts_before_retry:
-            return "clear_lock_retry", "命中 115 上传尝试锁提示，清理 offline115-attempts/*.json 后强制重传"
-        return "manual_confirm", "命中防重复保护提示，建议核对云盘或清理 attempts 锁后再重传"
     if skip_regex:
         try:
             if re.search(skip_regex, msg, re.IGNORECASE):
-                return "manual_confirm", "命中风控/配额保护关键词，建议人工核对后再决定是否强制重试"
+                return "manual_confirm", "命中跳过正则保护规则，交由人工核对后再决定是否强制重试"
         except re.error:
             pass
+    if re.search(DEFAULT_LOCK_RETRY_KEYWORDS, msg, re.IGNORECASE):
+        if clear_attempts_before_retry:
+            return "clear_lock_retry", "命中 115 上传尝试锁提示，空闲时清理 offline115-attempts/*.json 后强制重传"
+        return "manual_confirm", "命中防重复保护提示，建议核对云盘或清理 attempts 锁后再重传"
     return "retryable", "常规上传失败，可安全重试"
 
 
@@ -446,3 +435,165 @@ def extract_115_share_urls(text: str) -> List[Dict[str, str]]:
             code = fallback_code
         items.append({"share_url": clean_url, "receive_code": code})
     return items
+
+
+def extract_offline_urls(text: str, include_http: bool = True) -> List[str]:
+    """
+    从自由文本或资源帖中提取离线下载链接（自动排除 115 分享链接并去重保序）。
+
+    include_http=False 用于消息通道自动监听：仅提取 magnet 与 ed2k，防止误抓普通聊天网址。
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    pattern = _OFFLINE_ANY_PATTERN if include_http else _OFFLINE_STRICT_PATTERN
+    matches = pattern.findall(raw)
+    seen = set()
+    urls: List[str] = []
+    for item in matches:
+        clean = str(item or "").strip().rstrip(".,;，。；)）]】\"'")
+        if not clean:
+            continue
+        # 115 分享链接走分享转存通道，不混入离线下载
+        if _SHARE_URL_PATTERN.match(clean):
+            continue
+        key = clean.lower() if clean.lower().startswith("magnet:") else clean
+        if key in seen:
+            continue
+        seen.add(key)
+        urls.append(clean)
+    return urls
+
+
+def extract_info_hash_from_url(url: str) -> str:
+    """从磁力链接提取标准化 40 位小写十六进制 info_hash（兼容 32 位 Base32）。"""
+    match = _BTIH_PATTERN.search(str(url or ""))
+    if not match:
+        return ""
+    raw_hash = match.group(1).strip()
+    if len(raw_hash) == 40 and re.fullmatch(r"[0-9a-fA-F]{40}", raw_hash):
+        return raw_hash.lower()
+    if len(raw_hash) == 32:
+        try:
+            decoded = base64.b32decode(raw_hash.upper())
+            if len(decoded) == 20:
+                return decoded.hex().lower()
+        except Exception:
+            return raw_hash.lower()
+    return raw_hash.lower()
+
+
+def resolve_cloud_dir_to_strm(
+    cloud_dir: str,
+    rules: List[PathMappingRule],
+    storage: str = "",
+) -> Optional[Dict[str, str]]:
+    """按最长 mv_cloud_prefix 匹配规则，将云盘目标目录换算为对应 MediaVault STRM 目录。"""
+    normalized = normalize_posix_path(cloud_dir)
+    if not normalized:
+        return None
+    enabled_rules = [r for r in rules if r.enabled and r.mv_cloud_prefix and r.mv_strm_prefix]
+    if not enabled_rules:
+        return None
+
+    # 优先匹配同 storage 且前缀更长的规则
+    target_storage = str(storage or "").strip()
+    enabled_rules.sort(
+        key=lambda r: (1 if (target_storage and r.storage == target_storage) else 0, len(r.mv_cloud_prefix)),
+        reverse=True,
+    )
+    for rule in enabled_rules:
+        prefix = rule.mv_cloud_prefix
+        if normalized == prefix or normalized.startswith(f"{prefix}/"):
+            rel = normalized[len(prefix) :].lstrip("/")
+            strm_dir = f"{rule.mv_strm_prefix}/{rel}" if rel else rule.mv_strm_prefix
+            return {
+                "storage": rule.storage,
+                "cloud_dir": normalized,
+                "strm_dir": normalize_posix_path(strm_dir),
+                "matched_prefix": prefix,
+            }
+    return None
+
+
+def summarize_offline_tasks(tasks: List[Dict[str, Any]]) -> Dict[str, int]:
+    """汇总离线下载任务数量分布（进行中 / 已完成 / 失败）。"""
+    total = 0
+    active = 0
+    finished = 0
+    failed = 0
+    for item in tasks or []:
+        if not isinstance(item, dict):
+            continue
+        total += 1
+        status = item.get("status")
+        display = str(item.get("display_status") or "").strip().lower()
+        if status == 2 or display in ("finished", "completed", "done", "success"):
+            finished += 1
+        elif status == -1 or display in ("failed", "error"):
+            failed += 1
+        else:
+            active += 1
+    return {
+        "total": total,
+        "active": active,
+        "finished": finished,
+        "failed": failed,
+    }
+
+
+def diff_tracked_offline_tasks(
+    tracker: Dict[str, Dict[str, Any]],
+    tasks: List[Dict[str, Any]],
+    expire_seconds: float = 86400.0 * 7,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """对比本地追踪中的离线任务与最新 MediaVault 任务列表，识别新完成、新失败及仍在进行的任务。"""
+    current_ts = now_ts if now_ts is not None else time.time()
+    by_hash: Dict[str, Dict[str, Any]] = {}
+    for t in tasks or []:
+        if not isinstance(t, dict):
+            continue
+        ih = str(t.get("info_hash") or "").strip().lower()
+        if ih:
+            by_hash[ih] = t
+
+    completed: List[Dict[str, Any]] = []
+    failed: List[Dict[str, Any]] = []
+    remaining: Dict[str, Dict[str, Any]] = {}
+
+    for key, rec in (tracker or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        ih = str(rec.get("info_hash") or key).strip().lower()
+        submitted_ts = float(rec.get("submitted_ts") or 0.0)
+        matched = by_hash.get(ih)
+        if matched is not None:
+            status = matched.get("status")
+            display = str(matched.get("display_status") or "").strip().lower()
+            merged_item = {
+                **rec,
+                "info_hash": ih,
+                "name": str(matched.get("name") or rec.get("name") or ih),
+                "size": int(matched.get("size") or 0),
+                "status": status,
+                "status_text": str(matched.get("status_text") or ""),
+            }
+            if status == 2 or display in ("finished", "completed", "done", "success"):
+                completed.append(merged_item)
+                continue
+            if status == -1 or display in ("failed", "error"):
+                failed.append(merged_item)
+                continue
+            remaining[ih] = merged_item
+        else:
+            # 超过追踪有效期自动过期清理，防止追踪表无限堆积
+            if submitted_ts > 0 and (current_ts - submitted_ts) > expire_seconds:
+                continue
+            remaining[ih] = rec
+
+    return {
+        "completed": completed,
+        "failed": failed,
+        "remaining": remaining,
+    }
