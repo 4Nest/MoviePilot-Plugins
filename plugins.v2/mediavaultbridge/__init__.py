@@ -131,7 +131,7 @@ class MediaVaultBridge(_PluginBase):
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.8.2"
+    plugin_version = "1.8.3"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -3023,11 +3023,88 @@ class MediaVaultBridge(_PluginBase):
         _: User = Depends(get_current_admin),
     ) -> schemas.Response:
         """统一执行前端一键运维操作（STRM、刮削、清理与审计）。"""
+        action = str(payload.get("action") or "").strip()
+        if action == "preview_notice":
+            scene = str(payload.get("scene") or "transfer").strip().lower()
+            custom_image = str(payload.get("image") or "").strip()
+            custom_tasks = payload.get("completed_tasks") if isinstance(payload.get("completed_tasks"), list) else None
+            custom_media = payload.get("transferred_media") if isinstance(payload.get("transferred_media"), list) else None
+            custom_failed = payload.get("failed_items") if isinstance(payload.get("failed_items"), list) else None
+            sent_titles: List[str] = []
+
+            def _dispatch_preview(
+                tasks_in: List[Dict[str, Any]],
+                media_in: Optional[List[Dict[str, Any]]] = None,
+                failed_in: Optional[List[Dict[str, Any]]] = None,
+            ) -> None:
+                n = format_offline_complete_notice(
+                    completed_tasks=tasks_in,
+                    transferred_media=media_in,
+                    failed_items=failed_in,
+                )
+                self._send_notice(
+                    n["title"],
+                    n["text"],
+                    image=n.get("image"),
+                    telegram_rich_html=n.get("telegram_rich_html"),
+                )
+                sent_titles.append(n["title"])
+
+            if custom_tasks is not None or custom_media is not None or custom_failed is not None:
+                _dispatch_preview(custom_tasks or [], custom_media or [], custom_failed or [])
+            else:
+                if scene in ("transfer", "all"):
+                    sample_media = [
+                        {
+                            "title": "示例番剧（预览）",
+                            "year": "2026",
+                            "media_type": "电视剧",
+                            "category": "日番",
+                            "season": 1,
+                            "episode": ep,
+                            "size": 235 * 1024 * 1024,
+                            "image": custom_image,
+                            "orig_name": f"[Yuuki] Sample Show - 0{ep} [1080p x265 Ma10p AAC].mkv",
+                            "dest_dir": "/media/Anime/日番/示例番剧 (2026) {tmdb-10001}/Season 01",
+                            "dest_name": f"示例番剧 - S01E0{ep}.mkv",
+                            "strm_generated": True,
+                        }
+                        for ep in (1, 2, 3, 5, 6, 7, 8)
+                    ]
+                    sample_failed = [
+                        {
+                            "name": "[Yuuki] Sample Show - 04 [1080p x265 Ma10p AAC].mkv",
+                            "reason": "目录读取超时",
+                            "size": 231 * 1024 * 1024,
+                        }
+                    ]
+                    _dispatch_preview([], sample_media, sample_failed)
+                if scene in ("unmatched", "all"):
+                    sample_tasks = [
+                        {
+                            "info_hash": f"preview_{i}",
+                            "name": f"[Yuuki] Sample Show - 0{i} [1080p x265 Ma10p AAC].mkv",
+                            "size": 235 * 1024 * 1024,
+                            "storage": str(self._config.get("default_storage") or "115-default"),
+                            "wp_path": str((self._config.get("offline_download") or {}).get("default_target_path") or "/BT"),
+                        }
+                        for i in range(1, 9)
+                    ]
+                    sample_unmatched_failed = [
+                        {"name": t["name"], "reason": "未识别媒体信息", "size": t["size"]}
+                        for t in sample_tasks
+                    ]
+                    _dispatch_preview(sample_tasks, [], sample_unmatched_failed)
+            return schemas.Response(
+                success=bool(sent_titles),
+                message=f"已推送 {len(sent_titles)} 条模拟通知预览" if sent_titles else "未匹配到有效预览场景",
+                data={"sent_titles": sent_titles},
+            )
+
         client = self._build_client()
         if not client.is_configured():
             return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
 
-        action = str(payload.get("action") or "").strip()
         storage = str(payload.get("storage") or self._config.get("default_storage") or "115-default")
         source_dir = str(payload.get("source_dir") or "").strip()
         target_dir = str(payload.get("target_dir") or "").strip()

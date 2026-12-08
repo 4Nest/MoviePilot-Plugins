@@ -1316,3 +1316,10 @@ def test_batch_offline_transfer_with_tmdbid_dedups_strm_and_persists_status() ->
     assert "<code>S01E01</code>" in rich_html and "<code>S01E02</code>" in rich_html
     assert "[Yuuki] Saikyou Soubi - 01.mkv" in rich_html
     assert "<code>/media/Anime/日番/测试番剧 (2026) {tmdb-283692}/Season 01</code>" in rich_html
+
+    # 验证 preview_notice 管理员预览动作可直接推送模拟卡片
+    plugin._send_notice.reset_mock()
+    prev_res = plugin.api_trigger_action(payload={"action": "preview_notice", "scene": "all"})
+    assert prev_res.success is True
+    assert len(prev_res.data["sent_titles"]) == 2
+    assert plugin._send_notice.call_count == 2
