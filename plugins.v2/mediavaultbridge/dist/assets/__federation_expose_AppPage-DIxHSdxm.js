@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import Config, { _ as _export_sfc, M as MvDirPickerDialog } from './__federation_expose_Config-HSXXyrWp.js';
+import Config, { _ as _export_sfc, M as MvDirPickerDialog } from './__federation_expose_Config-Clat1L5A.js';
 
 function formatBytes(bytes) {
   const num = Number(bytes || 0);
@@ -246,9 +246,9 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
     const isBtRoute = computed$1(() => offlineRoute.value === "bt");
     const isPan123 = computed$1(() => offlineDriveType.value === "123pan" && !isBtRoute.value);
     const neoTransferTargetPath = computed$1(() => String(props.config?.offline_download?.neo_transfer_target_path || "").trim());
-    const neoTransferAutoEnabled = computed$1(
-      () => Boolean(props.config?.offline_download?.trigger_neo_transfer) && Boolean(neoTransferTargetPath.value)
-    );
+    const neoTransferEngine = computed$1(() => String(props.config?.offline_download?.neo_transfer_engine || "auto"));
+    const neoTransferAutoEnabled = computed$1(() => Boolean(props.config?.offline_download?.trigger_neo_transfer));
+    const neoTransferTargetLabel = computed$1(() => neoTransferTargetPath.value || "/media (按 MP 分类自动映射)");
     const transferringHash = ref$1("");
     const storageOptions = computed$1(() => {
       if (routeDrives.value.length) {
@@ -496,8 +496,8 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
     }
     async function triggerNeoTransfer(task) {
       if (!props.api?.post) return;
-      if (!neoTransferTargetPath.value) {
-        emit("notify", "请先在插件配置「离线与转存」中填写 NEO 整理输出中转目录", "warning");
+      if (neoTransferEngine.value === "neo_storage" && !neoTransferTargetPath.value) {
+        emit("notify", "NEO 原生存储模式需先在插件配置中填写整理输出目录", "warning");
         return;
       }
       const key = task.info_hash || task.name || "";
@@ -514,7 +514,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           target_path: neoTransferTargetPath.value
         });
         if (res?.success) {
-          emit("notify", res.message || `已触发 NEO 云端整理至 ${neoTransferTargetPath.value}`, "success");
+          emit("notify", res.message || `已触发 NEO 云端整理至 ${neoTransferTargetLabel.value}`, "success");
           emit("updated");
         } else {
           emit("notify", res?.message || "NEO 云端整理失败", "warning");
@@ -880,8 +880,8 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   color: "primary"
                 }),
                 _cache[32] || (_cache[32] = _createTextVNode$1(" 自动联动：离线完成 → NEO 115 识别整理至 ", -1)),
-                _createElementVNode$1("strong", _hoisted_16$1, _toDisplayString$1(neoTransferTargetPath.value), 1),
-                _cache[33] || (_cache[33] = _createTextVNode$1(" → Muvyo 目录监控入库出 STRM ", -1))
+                _createElementVNode$1("strong", _hoisted_16$1, _toDisplayString$1(neoTransferTargetLabel.value), 1),
+                _cache[33] || (_cache[33] = _createTextVNode$1(" → 自动生成 STRM ", -1))
               ])
             ])) : _createCommentVNode$1("", true),
             detectedLinks.value.total > 0 || detectedLinks.value.shareUrl ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_17$1, [
@@ -1162,7 +1162,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                               variant: "text",
                               color: "primary",
                               loading: transferringHash.value === (task.info_hash || task.name || ""),
-                              title: neoTransferTargetPath.value ? `使用 NEO 识别整理至 ${neoTransferTargetPath.value}` : "使用 NEO 云端识别整理（需先配置中转目录）",
+                              title: `使用 NEO 识别整理至 ${neoTransferTargetLabel.value}`,
                               onClick: ($event) => triggerNeoTransfer(task)
                             }, null, 8, ["loading", "title", "onClick"])) : _createCommentVNode$1("", true),
                             task.url ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
@@ -1753,7 +1753,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   }
 });
 
-const CloudInboxPanel = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-ce240f28"]]);
+const CloudInboxPanel = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-e1e87cb3"]]);
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 

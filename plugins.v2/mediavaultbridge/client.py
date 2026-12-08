@@ -260,6 +260,170 @@ class MediaVaultClient:
             or {}
         )
 
+    def create_folder_115(
+        self,
+        parent_id: str,
+        name: str,
+        storage: str = "115-default",
+    ) -> Dict[str, Any]:
+        """在指定 115 父目录 CID 下创建子文件夹。"""
+        res = self.request(
+            "POST",
+            "/files/115/folder",
+            payload={
+                "parent_id": str(parent_id or "0"),
+                "name": str(name or "").strip(),
+                "storage": storage,
+            },
+            timeout=30,
+        )
+        return res if isinstance(res, dict) else {}
+
+    def move_115(
+        self,
+        file_ids: List[str],
+        target_cid: str,
+        storage: str = "115-default",
+    ) -> Any:
+        """将 115 文件/文件夹云端秒移至目标目录 CID。"""
+        clean_ids = [str(fid).strip() for fid in (file_ids or []) if str(fid).strip()]
+        if not clean_ids:
+            return {"moved": 0}
+        return self.request(
+            "POST",
+            "/files/115/move",
+            payload={
+                "file_ids": clean_ids,
+                "target_cid": str(target_cid),
+                "storage": storage,
+            },
+            timeout=45,
+        )
+
+    def copy_115(
+        self,
+        file_ids: List[str],
+        target_cid: str,
+        storage: str = "115-default",
+    ) -> Any:
+        """将 115 文件/文件夹云端复制到目标目录 CID。"""
+        clean_ids = [str(fid).strip() for fid in (file_ids or []) if str(fid).strip()]
+        if not clean_ids:
+            return {"copied": 0}
+        return self.request(
+            "POST",
+            "/files/115/copy",
+            payload={
+                "file_ids": clean_ids,
+                "target_cid": str(target_cid),
+                "storage": storage,
+            },
+            timeout=45,
+        )
+
+    def rename_115(
+        self,
+        file_id: str,
+        new_name: str,
+        storage: str = "115-default",
+    ) -> Any:
+        """在 115 云端重命名指定文件或文件夹。"""
+        return self.request(
+            "POST",
+            "/files/115/rename",
+            payload={
+                "file_id": str(file_id).strip(),
+                "new_name": str(new_name).strip(),
+                "storage": storage,
+            },
+            timeout=30,
+        )
+
+    def delete_115(
+        self,
+        file_ids: List[str],
+        storage: str = "115-default",
+        delete_strm: bool = False,
+    ) -> Any:
+        """在 115 云端删除指定文件或空目录（默认不联动删 STRM）。"""
+        clean_ids = [str(fid).strip() for fid in (file_ids or []) if str(fid).strip()]
+        if not clean_ids:
+            return {"deleted": 0}
+        return self.request(
+            "POST",
+            "/files/115/delete",
+            payload={
+                "file_ids": clean_ids,
+                "storage": storage,
+                "delete_strm": bool(delete_strm),
+                "items": [],
+            },
+            timeout=30,
+        )
+
+    def ensure_cloud_dir(
+        self,
+        path: str,
+        storage: str = "115-default",
+        cid_cache: Optional[Dict[str, str]] = None,
+    ) -> str:
+        """逐级确保 115 目标目录存在并返回最终目录 CID（支持本地缓存减少重复查询）。"""
+        raw = str(path or "").strip().replace("\\", "/")
+        while "//" in raw:
+            raw = raw.replace("//", "/")
+        if not raw or raw == "/":
+            return "0"
+        norm = raw.rstrip("/")
+        if not norm.startswith("/"):
+            norm = f"/{norm}"
+
+        cache = cid_cache if cid_cache is not None else {}
+        if norm in cache:
+            return cache[norm]
+
+        try:
+            browsed = self.browse_cloud(path=norm, storage=storage, limit=1)
+            cid = str((browsed.get("cid") if isinstance(browsed, dict) else "") or "").strip()
+            if cid:
+                cache[norm] = cid
+                return cid
+        except Exception:
+            pass
+
+        segments = [seg for seg in norm.split("/") if seg]
+        cur_cid = "0"
+        cur_path = ""
+        for seg in segments:
+            next_path = f"{cur_path}/{seg}"
+            if next_path in cache:
+                cur_cid = cache[next_path]
+                cur_path = next_path
+                continue
+            found_cid = ""
+            try:
+                browsed = self.browse_cloud(path=next_path, storage=storage, limit=1)
+                found_cid = str((browsed.get("cid") if isinstance(browsed, dict) else "") or "").strip()
+            except Exception:
+                found_cid = ""
+            if not found_cid:
+                created = self.create_folder_115(parent_id=cur_cid, name=seg, storage=storage)
+                found_cid = str(
+                    (created.get("cid") if isinstance(created, dict) else "")
+                    or (created.get("file_id") if isinstance(created, dict) else "")
+                    or ""
+                ).strip()
+            if not found_cid:
+                browsed_after = self.browse_cloud(path=next_path, storage=storage, limit=1)
+                found_cid = str(
+                    (browsed_after.get("cid") if isinstance(browsed_after, dict) else "") or ""
+                ).strip()
+            if not found_cid:
+                raise MediaVaultError(f"无法在 {storage} 创建或定位目录：{next_path}")
+            cache[next_path] = found_cid
+            cur_cid = found_cid
+            cur_path = next_path
+        return cur_cid
+
     def monitor_events(
         self,
         status: Optional[str] = None,
@@ -408,11 +572,13 @@ class MediaVaultClient:
         overwrite: bool = False,
         template: Optional[str] = None,
     ) -> Any:
-        """触发指定网盘目录的增量 STRM 生成。"""
+        """触发指定网盘目录的增量 STRM 生成（适配 MediaVault 4.2.x cloud=True + storage 契约）。"""
+        storage_slug = str(cloud or "115-default").strip() or "115-default"
         payload: Dict[str, Any] = {
             "source_dir": source_dir,
             "target_dir": target_dir,
-            "cloud": cloud,
+            "cloud": True,
+            "storage": storage_slug,
             "overwrite": bool(overwrite),
         }
         if template:

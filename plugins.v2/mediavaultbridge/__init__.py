@@ -34,8 +34,10 @@ from app.plugins.mediavaultbridge.engine import (
     extract_offline_urls,
     find_cloud_move_source_rule,
     is_monitor_busy,
+    match_companion_subtitle_rename,
     normalize_posix_path,
     resolve_cloud_dir_to_strm,
+    resolve_cloud_library_base_from_mp_dir,
     resolve_transfer_file_paths,
     summarize_offline_tasks,
     validate_neo_cloud_transfer_paths,
@@ -100,6 +102,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "trigger_strm_after": False,
         "trigger_scrape_after": False,
         "trigger_neo_transfer": False,
+        "neo_transfer_engine": "auto",
         "neo_transfer_storage": "u115",
         "neo_transfer_target_path": "",
         "neo_transfer_type": "move",
@@ -107,6 +110,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "neo_transfer_type_folder": True,
         "neo_transfer_category_folder": True,
         "neo_transfer_cleanup_empty_dir": True,
+        "neo_transfer_strm_after": True,
     },
 }
 
@@ -121,11 +125,11 @@ class MediaVaultBridge(_PluginBase):
 
     plugin_name = "MediaVault 联动管家"
     plugin_desc = (
-        "联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存、离线完成后 NEO 115 云端识别整理、"
+        "联动 MediaVault (Muvyo)：115/BT 离线下载与分享转存、离线完成后 NEO 115 云端识别整理与 STRM、"
         "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾、STRM 体检清理闭环。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.5.0"
+    plugin_version = "1.6.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -249,6 +253,10 @@ class MediaVaultBridge(_PluginBase):
         od["trigger_strm_after"] = bool(od.get("trigger_strm_after", False))
         od["trigger_scrape_after"] = bool(od.get("trigger_scrape_after", False))
         od["trigger_neo_transfer"] = bool(od.get("trigger_neo_transfer", False))
+        raw_engine = str(od.get("neo_transfer_engine") or "auto").strip().lower()
+        od["neo_transfer_engine"] = (
+            raw_engine if raw_engine in ("auto", "mv_cloud", "neo_storage") else "auto"
+        )
         od["neo_transfer_storage"] = str(od.get("neo_transfer_storage") or "u115").strip() or "u115"
         od["neo_transfer_target_path"] = normalize_posix_path(
             str(od.get("neo_transfer_target_path") or "")
@@ -259,6 +267,7 @@ class MediaVaultBridge(_PluginBase):
         od["neo_transfer_type_folder"] = bool(od.get("neo_transfer_type_folder", True))
         od["neo_transfer_category_folder"] = bool(od.get("neo_transfer_category_folder", True))
         od["neo_transfer_cleanup_empty_dir"] = bool(od.get("neo_transfer_cleanup_empty_dir", True))
+        od["neo_transfer_strm_after"] = bool(od.get("neo_transfer_strm_after", True))
         return merged
 
     def _build_client(
@@ -466,6 +475,655 @@ class MediaVaultBridge(_PluginBase):
 
         return TransferChain()
 
+    @staticmethod
+    def _extract_mv_cloud_entries(browsed: Any) -> List[Dict[str, Any]]:
+        """兼容提取 Muvyo /files/cloud/browse 返回的目录条目列表。"""
+        if not isinstance(browsed, dict):
+            return []
+        for key in ("data", "files", "items"):
+            val = browsed.get(key)
+            if isinstance(val, list):
+                return [x for x in val if isinstance(x, dict)]
+        return []
+
+    def _locate_mv_cloud_offline_entry(
+        self,
+        client: MediaVaultClient,
+        task: Dict[str, Any],
+        default_wp_path: str,
+        storage: str,
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """通过 MediaVault /files/cloud/browse 在 115 离线目录精准定位单条任务条目。"""
+        parent_dir, candidate_paths = build_offline_task_candidate_paths(
+            task=task,
+            default_wp_path=default_wp_path,
+        )
+        want_fid = str(task.get("file_id") or "").strip()
+        want_pc = str(task.get("pick_code") or "").strip()
+        want_name = str(task.get("name") or "").strip()
+
+        def _search_in_dir(dir_path: str) -> Optional[Dict[str, Any]]:
+            if not dir_path:
+                return None
+            try:
+                browsed = client.browse_cloud(path=dir_path, storage=storage, limit=200)
+            except Exception as err:
+                logger.debug(f"[MediaVaultBridge] 浏览 MV 115 目录失败 ({dir_path}): {err}")
+                return None
+            entries = self._extract_mv_cloud_entries(browsed)
+            if want_fid:
+                for entry in entries:
+                    if str(entry.get("file_id") or entry.get("id") or "").strip() == want_fid:
+                        return entry
+            if want_pc:
+                for entry in entries:
+                    if str(entry.get("pickcode") or entry.get("pick_code") or entry.get("pc") or "").strip() == want_pc:
+                        return entry
+            if want_name:
+                want_lower = want_name.lower()
+                for entry in entries:
+                    en = str(entry.get("name") or entry.get("n") or "").strip()
+                    if en.lower() == want_lower:
+                        return entry
+            return None
+
+        # 优先查父目录（直接命中 file_id / pick_code / 名称，且一次返回完整 file_id 与 is_dir）
+        if parent_dir:
+            found = _search_in_dir(parent_dir)
+            if found:
+                return found, parent_dir
+
+        # 回退查各候选路径所在父目录
+        seen_parents = {parent_dir} if parent_dir else set()
+        for cand in candidate_paths:
+            cand_parent = normalize_posix_path(str(PurePosixPath(cand).parent))
+            if not cand_parent or cand_parent in seen_parents:
+                continue
+            seen_parents.add(cand_parent)
+            found = _search_in_dir(cand_parent)
+            if found:
+                return found, cand_parent
+        return None, parent_dir
+
+    def _collect_mv_cloud_files(
+        self,
+        client: MediaVaultClient,
+        root_entry: Dict[str, Any],
+        storage: str,
+        max_depth: int = 6,
+    ) -> List[Dict[str, Any]]:
+        """递归收集单条离线任务下的全部云盘文件条目（跳过隐藏与回收站目录）。"""
+        if not root_entry.get("is_dir"):
+            return [root_entry]
+
+        ignored_dirs = {"@eadir", ".recycle", "#recycle", "@recycle", "__macosx", "extrafanart"}
+        collected: List[Dict[str, Any]] = []
+
+        def _walk(dir_path: str, depth: int) -> None:
+            if depth > max_depth or not dir_path:
+                return
+            try:
+                browsed = client.browse_cloud(path=dir_path, storage=storage, limit=500)
+            except Exception as err:
+                logger.warning(f"[MediaVaultBridge] 遍历 115 任务子目录失败 ({dir_path}): {err}")
+                return
+            for entry in self._extract_mv_cloud_entries(browsed):
+                name = str(entry.get("name") or entry.get("n") or "").strip()
+                if not name or name.startswith(".") or name.lower() in ignored_dirs:
+                    continue
+                entry_path = normalize_posix_path(str(entry.get("path") or f"{dir_path}/{name}"))
+                enriched = {**entry, "name": name, "path": entry_path}
+                if entry.get("is_dir"):
+                    _walk(entry_path, depth + 1)
+                else:
+                    collected.append(enriched)
+
+        root_path = normalize_posix_path(str(root_entry.get("path") or ""))
+        _walk(root_path, 0)
+        return collected
+
+    @staticmethod
+    def _match_neo_library_dir_for_media(mediainfo: Any) -> Optional[Any]:
+        """按 NEO 目录规则匹配最优媒体库目录（优先精准命中 类型+二级分类，其次同类型通配）。"""
+        from app.helper.directory import DirectoryHelper
+
+        lib_dirs = DirectoryHelper().get_library_dirs()
+        if not lib_dirs:
+            return None
+        mtype = mediainfo.type.value if getattr(mediainfo, "type", None) else ""
+        mcat = str(getattr(mediainfo, "category", "") or "").strip()
+
+        exact_cat = []
+        type_only = []
+        any_type = []
+        for d in lib_dirs:
+            if not getattr(d, "library_path", None):
+                continue
+            d_type = str(getattr(d, "media_type", "") or "").strip()
+            d_cat = str(getattr(d, "media_category", "") or "").strip()
+            if mtype and d_type == mtype and mcat and d_cat == mcat:
+                exact_cat.append(d)
+            elif mtype and d_type == mtype and not d_cat:
+                type_only.append(d)
+            elif not d_type:
+                any_type.append(d)
+
+        for bucket in (exact_cat, type_only, any_type):
+            if bucket:
+                return bucket[0]
+        return None
+
+    def _plan_mv_cloud_file_dest(
+        self,
+        cloud_path: str,
+        explicit_target_dir: str,
+        storage: str,
+        mapping_rules: List[PathMappingRule],
+        custom_words: List[str],
+        media_cache: Dict[Tuple[str, str, Optional[int]], Any],
+        ep_cache: Dict[Tuple[Any, int], Any],
+    ) -> Tuple[Optional[str], Optional[Any], Optional[Any], str]:
+        """
+        使用 MoviePilot NEO 识别与重命名引擎计算单个 115 云盘文件的最终落盘路径。
+
+        返回 ``(dest_cloud_path, meta, mediainfo, err_reason)``。
+        """
+        from app.chain.media import MediaChain
+        from app.chain.tmdb import TmdbChain
+        from app.core.config import settings
+        from app.core.metainfo import MetaInfoPath
+        from app.helper.directory import build_media_library_path
+        from app.modules.filemanager.transhandler import TransHandler
+        from app.schemas.types import MediaType
+
+        src_path_obj = Path(cloud_path)
+        meta = MetaInfoPath(src_path_obj, custom_words=custom_words or None)
+        if not meta or not meta.name:
+            return None, meta, None, "文件名无法解析媒体元数据"
+
+        cache_key = (
+            str(meta.name or "").strip().lower(),
+            str(meta.year or "").strip(),
+            meta.begin_season,
+        )
+        if cache_key in media_cache:
+            mediainfo = media_cache[cache_key]
+        else:
+            mediainfo = MediaChain().recognize_by_meta(meta)
+            media_cache[cache_key] = mediainfo
+        if not mediainfo:
+            return None, meta, None, f"未识别到媒体信息（{meta.name}）"
+
+        # 判定是否走 MP 自动目录规则映射：
+        # 目标留空，或显式目标正好等于某映射规则的云盘根目录（如 /media）时，自动复用 MP 的 Movie/Series/Anime 分类目录。
+        od = self._config.get("offline_download") or {}
+        mv_cloud_prefixes = {
+            r.mv_cloud_prefix for r in mapping_rules if r.enabled and r.mv_cloud_prefix
+        }
+        use_mp_auto_dir = (not explicit_target_dir) or (explicit_target_dir in mv_cloud_prefixes)
+
+        cloud_category_base = ""
+        if use_mp_auto_dir:
+            matched_dir = self._match_neo_library_dir_for_media(mediainfo)
+            if matched_dir is not None:
+                try:
+                    mp_base = build_media_library_path(matched_dir, mediainfo)
+                    cloud_category_base = resolve_cloud_library_base_from_mp_dir(
+                        mp_library_path=mp_base.as_posix(),
+                        mapping_rules=mapping_rules,
+                        fallback_cloud_base="",
+                        storage=storage,
+                    )
+                except Exception as err:
+                    logger.debug(f"[MediaVaultBridge] 计算 MP 目录映射失败: {err}")
+
+        if not cloud_category_base:
+            fallback_root = explicit_target_dir or (
+                next((r.mv_cloud_prefix for r in mapping_rules if r.enabled and r.mv_cloud_prefix), "")
+            )
+            if not fallback_root:
+                return None, meta, mediainfo, "未配置整理目标目录且无法从路径映射推导出云盘根目录"
+            parts = [fallback_root]
+            if bool(od.get("neo_transfer_type_folder", True)) and getattr(mediainfo, "type", None):
+                parts.append(mediainfo.type.value)
+            if bool(od.get("neo_transfer_category_folder", True)) and getattr(mediainfo, "category", None):
+                parts.append(str(mediainfo.category).strip())
+            cloud_category_base = normalize_posix_path("/".join(p.strip("/") for p in parts if p))
+            if not cloud_category_base.startswith("/"):
+                cloud_category_base = f"/{cloud_category_base}"
+
+        episodes_info = None
+        if mediainfo.type == MediaType.TV and mediainfo.tmdb_id and meta.begin_season is not None:
+            ep_key = (mediainfo.tmdb_id, int(meta.begin_season))
+            if ep_key in ep_cache:
+                episodes_info = ep_cache[ep_key]
+            else:
+                try:
+                    episodes_info = TmdbChain().tmdb_episodes(
+                        tmdbid=mediainfo.tmdb_id,
+                        season=int(meta.begin_season),
+                        episode_group=getattr(mediainfo, "episode_group", None),
+                    )
+                except Exception:
+                    episodes_info = None
+                ep_cache[ep_key] = episodes_info
+
+        template_str = settings.RENAME_FORMAT(mediainfo.type)
+        rename_dict = TransHandler.get_naming_dict(
+            meta=meta,
+            mediainfo=mediainfo,
+            file_ext=src_path_obj.suffix,
+            episodes_info=episodes_info,
+        )
+        rel_path = TransHandler.get_rename_path(
+            template_string=template_str,
+            rename_dict=rename_dict,
+            source_path=cloud_path,
+        )
+        dest_full = normalize_posix_path(f"{cloud_category_base}/{rel_path.as_posix().lstrip('/')}")
+        return dest_full, meta, mediainfo, ""
+
+    def _record_mv_cloud_transfer_history(
+        self,
+        src_path: str,
+        dest_path: str,
+        mode: str,
+        meta: Any,
+        mediainfo: Any,
+        file_size: int = 0,
+    ) -> None:
+        """向 MoviePilot 整理历史写入一条 115 云端整理成功记录（失败不影响主流程）。"""
+        try:
+            from app.db.transferhistory_oper import TransferHistoryOper
+            from app.schemas import FileItem, TransferInfo
+
+            src_p = PurePosixPath(src_path)
+            dst_p = PurePosixPath(dest_path)
+            src_item = FileItem(
+                storage="u115",
+                type="file",
+                path=src_path,
+                name=src_p.name,
+                basename=src_p.stem,
+                extension=src_p.suffix.lstrip("."),
+                size=int(file_size or 0),
+            )
+            dst_item = FileItem(
+                storage="u115",
+                type="file",
+                path=dest_path,
+                name=dst_p.name,
+                basename=dst_p.stem,
+                extension=dst_p.suffix.lstrip("."),
+                size=int(file_size or 0),
+            )
+            tinfo = TransferInfo(
+                success=True,
+                fileitem=src_item,
+                target_item=dst_item,
+                target_diritem=FileItem(
+                    storage="u115",
+                    type="dir",
+                    path=str(dst_p.parent),
+                    name=dst_p.parent.name,
+                ),
+                transfer_type=mode,
+                file_list=[src_path],
+                file_list_new=[dest_path],
+                total_size=int(file_size or 0),
+            )
+            TransferHistoryOper().add_success(
+                fileitem=src_item,
+                mode=mode,
+                meta=meta,
+                mediainfo=mediainfo,
+                transferinfo=tinfo,
+            )
+        except Exception as err:
+            logger.debug(f"[MediaVaultBridge] 写入云端整理历史失败（已忽略）: {err}")
+
+    def _transfer_task_via_mv_cloud(
+        self,
+        task: Dict[str, Any],
+        client: MediaVaultClient,
+        target_path_override: str = "",
+        source_label: str = "离线完成",
+    ) -> Dict[str, Any]:
+        """
+        免 MP 登录 115 的纯云端整理闭环：
+        通过 MediaVault 定位 115 文件 → 调用 NEO 识别与重命名规划 → 经 MediaVault 115 API 秒移改名 → 精准生成 STRM。
+        """
+        import re as _re
+        from app.core.config import settings
+        from app.helper.words import WordsHelper
+        from app.schemas.types import SystemConfigKey
+
+        od = self._config.get("offline_download") or {}
+        task_storage = str(task.get("storage") or self._resolve_offline_storage())
+        task_label = str(task.get("name") or task.get("info_hash") or "未命名任务")
+        explicit_target = normalize_posix_path(
+            str(target_path_override or od.get("neo_transfer_target_path") or "")
+        )
+        default_wp = normalize_posix_path(str(task.get("wp_path") or "")) or self._resolve_mv_offline_default_path(
+            client=client,
+            storage=task_storage,
+        )
+
+        root_entry, parent_dir = self._locate_mv_cloud_offline_entry(
+            client=client,
+            task=task,
+            default_wp_path=default_wp,
+            storage=task_storage,
+        )
+        if not root_entry:
+            msg = f"暂未在 115[{task_storage}] 找到离线产物（任务={task_label}，目录={default_wp or '未指定'}）"
+            return {
+                "status": "not_found",
+                "message": msg,
+                "source_path": "",
+                "target_path": explicit_target,
+            }
+
+        root_path = normalize_posix_path(str(root_entry.get("path") or ""))
+        if explicit_target:
+            ok_paths, path_err = validate_neo_cloud_transfer_paths(root_path, explicit_target)
+            if not ok_paths:
+                self._append_log("offline_download", "warning", f"{source_label}拦截非法整理路径", path_err)
+                return {
+                    "status": "error",
+                    "message": path_err,
+                    "source_path": root_path,
+                    "target_path": explicit_target,
+                }
+
+        all_files = self._collect_mv_cloud_files(client=client, root_entry=root_entry, storage=task_storage)
+        media_exts = {ext.lower() for ext in (settings.RMT_MEDIAEXT or [])}
+        sub_exts = {ext.lower() for ext in (settings.RMT_SUBEXT or [])}
+        exclude_words = WordsHelper.get_merged_words(SystemConfigKey.TransferExcludeWords) or []
+        custom_words = WordsHelper.get_merged_words(SystemConfigKey.CustomIdentifiers) or []
+
+        def _is_excluded(p: str) -> bool:
+            for kw in exclude_words:
+                if not kw:
+                    continue
+                try:
+                    if _re.search(kw, p, _re.IGNORECASE):
+                        return True
+                except _re.error:
+                    if kw.lower() in p.lower():
+                        return True
+            return False
+
+        videos_by_dir: Dict[str, List[Dict[str, Any]]] = {}
+        subs_by_dir: Dict[str, List[Dict[str, Any]]] = {}
+        for fitem in all_files:
+            fpath = normalize_posix_path(str(fitem.get("path") or ""))
+            if not fpath or _is_excluded(fpath):
+                continue
+            ext = PurePosixPath(fpath).suffix.lower()
+            dir_key = normalize_posix_path(str(PurePosixPath(fpath).parent))
+            if ext in media_exts:
+                videos_by_dir.setdefault(dir_key, []).append(fitem)
+            elif ext in sub_exts:
+                subs_by_dir.setdefault(dir_key, []).append(fitem)
+
+        total_videos = sum(len(v) for v in videos_by_dir.values())
+        if total_videos == 0:
+            msg = f"离线任务 {task_label} 内未找到可整理的视频文件"
+            self._append_log("offline_download", "warning", f"{source_label}{msg}", root_path)
+            return {
+                "status": "error",
+                "message": msg,
+                "source_path": root_path,
+                "target_path": explicit_target,
+            }
+
+        transfer_type = str(od.get("neo_transfer_type") or "move").strip().lower()
+        if transfer_type not in ("move", "copy"):
+            transfer_type = "move"
+        cleanup_empty = bool(od.get("neo_transfer_cleanup_empty_dir", True))
+        mapping_rules = self._effective_mapping_rules(allow_remote=True)
+
+        cid_cache: Dict[str, str] = {}
+        existing_names_cache: Dict[str, set] = {}
+        media_cache: Dict[Tuple[str, str, Optional[int]], Any] = {}
+        ep_cache: Dict[Tuple[Any, int], Any] = {}
+
+        def _get_existing_names(dir_path: str) -> set:
+            if dir_path not in existing_names_cache:
+                try:
+                    browsed = client.browse_cloud(path=dir_path, storage=task_storage, limit=500)
+                    existing_names_cache[dir_path] = {
+                        str(e.get("name") or e.get("n") or "").strip().lower()
+                        for e in self._extract_mv_cloud_entries(browsed)
+                        if str(e.get("name") or e.get("n") or "").strip()
+                    }
+                except Exception:
+                    existing_names_cache[dir_path] = set()
+            return existing_names_cache[dir_path]
+
+        def _transfer_single_cloud_file(
+            src_fid: str,
+            src_name: str,
+            src_dir: str,
+            dest_dir: str,
+            dest_name: str,
+        ) -> Tuple[bool, str]:
+            target_cid = client.ensure_cloud_dir(dest_dir, storage=task_storage, cid_cache=cid_cache)
+            existing = _get_existing_names(dest_dir)
+            if dest_name.lower() in existing:
+                return False, f"目标已存在同名文件：{dest_name}"
+            if transfer_type == "move":
+                # 先在源目录改名再移入目标，目标目录瞬间呈现最终规范名（零未改名中间态）
+                renamed_before = False
+                if src_name != dest_name:
+                    src_existing = _get_existing_names(src_dir)
+                    if dest_name.lower() not in src_existing:
+                        client.rename_115(file_id=src_fid, new_name=dest_name, storage=task_storage)
+                        src_existing.discard(src_name.lower())
+                        src_existing.add(dest_name.lower())
+                        renamed_before = True
+                client.move_115(file_ids=[src_fid], target_cid=target_cid, storage=task_storage)
+                if src_name != dest_name and not renamed_before:
+                    client.rename_115(file_id=src_fid, new_name=dest_name, storage=task_storage)
+                existing.add(dest_name.lower())
+                return True, ""
+            # copy 模式：先复制到目标目录再对副本改名
+            client.copy_115(file_ids=[src_fid], target_cid=target_cid, storage=task_storage)
+            if src_name != dest_name:
+                browsed = client.browse_cloud(path=dest_dir, storage=task_storage, limit=500)
+                copied_fid = ""
+                for e in self._extract_mv_cloud_entries(browsed):
+                    if str(e.get("name") or e.get("n") or "").strip() == src_name:
+                        copied_fid = str(e.get("file_id") or e.get("id") or "").strip()
+                        break
+                if copied_fid:
+                    client.rename_115(file_id=copied_fid, new_name=dest_name, storage=task_storage)
+            existing.add(dest_name.lower())
+            return True, ""
+
+        moved_count = 0
+        sub_moved_count = 0
+        skipped_count = 0
+        failed_msgs: List[str] = []
+        dest_dirs: List[str] = []
+        dest_dirs_seen = set()
+
+        for dir_key, v_list in videos_by_dir.items():
+            sub_list = list(subs_by_dir.get(dir_key) or [])
+            used_sub_ids = set()
+            single_video_in_dir = len(v_list) == 1
+
+            for v_item in v_list:
+                v_path = normalize_posix_path(str(v_item.get("path") or ""))
+                v_fid = str(v_item.get("file_id") or v_item.get("id") or "").strip()
+                v_name = str(v_item.get("name") or PurePosixPath(v_path).name)
+                if not v_fid:
+                    failed_msgs.append(f"{v_name}: 缺少 115 file_id")
+                    continue
+
+                try:
+                    dest_full, meta, mediainfo, plan_err = self._plan_mv_cloud_file_dest(
+                        cloud_path=v_path,
+                        explicit_target_dir=explicit_target,
+                        storage=task_storage,
+                        mapping_rules=mapping_rules,
+                        custom_words=custom_words,
+                        media_cache=media_cache,
+                        ep_cache=ep_cache,
+                    )
+                except Exception as err:
+                    failed_msgs.append(f"{v_name}: 识别/模板异常({err})")
+                    continue
+
+                if not dest_full or not mediainfo:
+                    failed_msgs.append(f"{v_name}: {plan_err or '识别失败'}")
+                    continue
+
+                dest_parent = normalize_posix_path(str(PurePosixPath(dest_full).parent))
+                dest_name = PurePosixPath(dest_full).name
+                ok_pair, pair_err = validate_neo_cloud_transfer_paths(v_path, dest_parent)
+                if not ok_pair:
+                    failed_msgs.append(f"{v_name}: {pair_err}")
+                    continue
+
+                try:
+                    ok_one, skip_reason = _transfer_single_cloud_file(
+                        src_fid=v_fid,
+                        src_name=v_name,
+                        src_dir=dir_key,
+                        dest_dir=dest_parent,
+                        dest_name=dest_name,
+                    )
+                except Exception as err:
+                    failed_msgs.append(f"{v_name}: 云端搬移失败({err})")
+                    continue
+
+                if not ok_one:
+                    skipped_count += 1
+                    self._append_log("offline_download", "warning", f"{source_label}跳过已存在文件", skip_reason)
+                    continue
+
+                moved_count += 1
+                if dest_parent not in dest_dirs_seen:
+                    dest_dirs_seen.add(dest_parent)
+                    dest_dirs.append(dest_parent)
+                self._record_mv_cloud_transfer_history(
+                    src_path=v_path,
+                    dest_path=dest_full,
+                    mode=transfer_type,
+                    meta=meta,
+                    mediainfo=mediainfo,
+                    file_size=int(v_item.get("size") or v_item.get("file_size") or 0),
+                )
+
+                # 同步伴随字幕
+                for sub_item in sub_list:
+                    s_fid = str(sub_item.get("file_id") or sub_item.get("id") or "").strip()
+                    s_name = str(sub_item.get("name") or "")
+                    if not s_fid or s_fid in used_sub_ids or not s_name:
+                        continue
+                    new_sub_name = match_companion_subtitle_rename(
+                        video_orig_name=v_name,
+                        video_new_name=dest_name,
+                        sub_orig_name=s_name,
+                        allow_single_fallback=single_video_in_dir,
+                    )
+                    if not new_sub_name:
+                        continue
+                    try:
+                        ok_sub, _ = _transfer_single_cloud_file(
+                            src_fid=s_fid,
+                            src_name=s_name,
+                            src_dir=dir_key,
+                            dest_dir=dest_parent,
+                            dest_name=new_sub_name,
+                        )
+                        if ok_sub:
+                            used_sub_ids.add(s_fid)
+                            sub_moved_count += 1
+                    except Exception as err:
+                        logger.debug(f"[MediaVaultBridge] 伴随字幕搬移失败 ({s_name}): {err}")
+
+        # 全部成功且为 move 模式时清理已变空的任务子目录（绝不删除离线根目录）
+        cleaned_empty_dir = False
+        root_fid = str(root_entry.get("file_id") or root_entry.get("id") or "").strip()
+        if (
+            transfer_type == "move"
+            and cleanup_empty
+            and root_entry.get("is_dir")
+            and root_fid
+            and parent_dir
+            and root_path != normalize_posix_path(parent_dir)
+            and moved_count > 0
+            and not failed_msgs
+        ):
+            try:
+                rem = self._extract_mv_cloud_entries(
+                    client.browse_cloud(path=root_path, storage=task_storage, limit=5)
+                )
+                if len(rem) == 0:
+                    client.delete_115([root_fid], storage=task_storage, delete_strm=False)
+                    cleaned_empty_dir = True
+            except Exception as err:
+                logger.debug(f"[MediaVaultBridge] 清理空 115 离线目录失败 ({root_path}): {err}")
+
+        # 整理落盘后精准触发单作品目录 STRM 生成（若目标命中 MV move 中转规则会自动跳过交由监控）
+        strm_notes: List[str] = []
+        if moved_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
+            for d_dir in dest_dirs:
+                done_actions = self._trigger_cloud_dir_post_actions(
+                    client=client,
+                    cloud_dir=d_dir,
+                    storage=task_storage,
+                    trigger_strm=True,
+                    trigger_scrape=False,
+                    source_label="云端整理",
+                )
+                strm_notes.extend(done_actions)
+
+        if moved_count == 0 and skipped_count == 0:
+            err_summary = "；".join(failed_msgs[:3]) or "未成功整理任何视频文件"
+            self._append_log("offline_download", "warning", f"{source_label}NEO 云端整理未成功", err_summary)
+            return {
+                "status": "error",
+                "message": err_summary,
+                "source_path": root_path,
+                "target_path": explicit_target,
+                "failed": failed_msgs,
+            }
+
+        target_display = dest_dirs[0] if len(dest_dirs) == 1 else (explicit_target or "/media")
+        parts = [f"视频 {moved_count} 个"]
+        if sub_moved_count:
+            parts.append(f"字幕 {sub_moved_count} 个")
+        if skipped_count:
+            parts.append(f"跳过重名 {skipped_count} 个")
+        if failed_msgs:
+            parts.append(f"失败 {len(failed_msgs)} 个")
+        if strm_notes:
+            parts.append("、".join(strm_notes[:2]))
+        summary = f"{source_label}已由 NEO 云端整理（{'，'.join(parts)}）"
+        detail = (
+            f"源={root_path} -> 目标={', '.join(dest_dirs[:3]) or target_display}"
+            + ("；已清理空目录" if cleaned_empty_dir else "")
+            + (f"；失败明细={'; '.join(failed_msgs[:3])}" if failed_msgs else "")
+        )
+        self._append_log("offline_download", "success" if not failed_msgs else "warning", summary, detail)
+        return {
+            "status": "ok",
+            "message": f"已整理 {' / '.join(parts)} 至 {target_display}",
+            "source_path": root_path,
+            "target_path": target_display,
+            "dest_dirs": dest_dirs,
+            "moved_count": moved_count,
+            "sub_moved_count": sub_moved_count,
+            "skipped_count": skipped_count,
+            "failed": failed_msgs,
+            "strm_notes": strm_notes,
+            "cleaned_empty_dir": cleaned_empty_dir,
+        }
+
     def _resolve_mv_offline_default_path(
         self,
         client: MediaVaultClient,
@@ -568,8 +1226,17 @@ class MediaVaultBridge(_PluginBase):
         target_path_override: str = "",
         source_label: str = "离线完成",
     ) -> Dict[str, Any]:
-        """调用 NEO TransferChain 对单条已完成离线任务执行 115→115 云端识别重命名与中转。"""
+        """调用 NEO 识别重命名并对单条已完成离线任务执行 115→115 云端整理（默认经 MediaVault 代理免 MP 重复登录 115）。"""
         od = self._config.get("offline_download") or {}
+        engine_mode = str(od.get("neo_transfer_engine") or "auto").strip().lower()
+        if engine_mode != "neo_storage":
+            return self._transfer_task_via_mv_cloud(
+                task=task,
+                client=client,
+                target_path_override=target_path_override,
+                source_label=source_label,
+            )
+
         neo_storage = str(od.get("neo_transfer_storage") or "u115").strip() or "u115"
         target_dir = normalize_posix_path(
             str(target_path_override or od.get("neo_transfer_target_path") or "")
@@ -577,7 +1244,7 @@ class MediaVaultBridge(_PluginBase):
         task_label = str(task.get("name") or task.get("info_hash") or "未命名任务")
 
         if not target_dir:
-            msg = "未配置 NEO 整理输出中转目录，已跳过云端识别整理"
+            msg = "未配置 NEO 整理输出目录，已跳过云端识别整理"
             self._append_log("offline_download", "warning", f"{source_label}{msg}", task_label)
             return {"status": "skipped", "message": msg, "source_path": "", "target_path": ""}
 

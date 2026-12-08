@@ -102,9 +102,9 @@ const shareForm = reactive({
 const isBtRoute = computed(() => offlineRoute.value === 'bt')
 const isPan123 = computed(() => offlineDriveType.value === '123pan' && !isBtRoute.value)
 const neoTransferTargetPath = computed(() => String(props.config?.offline_download?.neo_transfer_target_path || '').trim())
-const neoTransferAutoEnabled = computed(
-  () => Boolean(props.config?.offline_download?.trigger_neo_transfer) && Boolean(neoTransferTargetPath.value),
-)
+const neoTransferEngine = computed(() => String(props.config?.offline_download?.neo_transfer_engine || 'auto'))
+const neoTransferAutoEnabled = computed(() => Boolean(props.config?.offline_download?.trigger_neo_transfer))
+const neoTransferTargetLabel = computed(() => neoTransferTargetPath.value || '/media (按 MP 分类自动映射)')
 const transferringHash = ref('')
 
 const storageOptions = computed(() => {
@@ -385,8 +385,8 @@ function openDeleteTask(task: OfflineTaskItem) {
 
 async function triggerNeoTransfer(task: OfflineTaskItem) {
   if (!props.api?.post) return
-  if (!neoTransferTargetPath.value) {
-    emit('notify', '请先在插件配置「离线与转存」中填写 NEO 整理输出中转目录', 'warning')
+  if (neoTransferEngine.value === 'neo_storage' && !neoTransferTargetPath.value) {
+    emit('notify', 'NEO 原生存储模式需先在插件配置中填写整理输出目录', 'warning')
     return
   }
   const key = task.info_hash || task.name || ''
@@ -403,7 +403,7 @@ async function triggerNeoTransfer(task: OfflineTaskItem) {
       target_path: neoTransferTargetPath.value,
     })
     if (res?.success) {
-      emit('notify', res.message || `已触发 NEO 云端整理至 ${neoTransferTargetPath.value}`, 'success')
+      emit('notify', res.message || `已触发 NEO 云端整理至 ${neoTransferTargetLabel.value}`, 'success')
       emit('updated')
     } else {
       emit('notify', res?.message || 'NEO 云端整理失败', 'warning')
@@ -754,8 +754,8 @@ onBeforeUnmount(() => {
           <span class="text-caption text-medium-emphasis d-flex align-center ga-1">
             <VIcon icon="mdi-folder-move-outline" size="14" color="primary" />
             自动联动：离线完成 → NEO 115 识别整理至
-            <strong class="text-primary mv-mono">{{ neoTransferTargetPath }}</strong>
-            → Muvyo 目录监控入库出 STRM
+            <strong class="text-primary mv-mono">{{ neoTransferTargetLabel }}</strong>
+            → 自动生成 STRM
           </span>
         </div>
 
@@ -971,11 +971,7 @@ onBeforeUnmount(() => {
                       variant="text"
                       color="primary"
                       :loading="transferringHash === (task.info_hash || task.name || '')"
-                      :title="
-                        neoTransferTargetPath
-                          ? `使用 NEO 识别整理至 ${neoTransferTargetPath}`
-                          : '使用 NEO 云端识别整理（需先配置中转目录）'
-                      "
+                      :title="`使用 NEO 识别整理至 ${neoTransferTargetLabel}`"
                       @click="triggerNeoTransfer(task)"
                     />
                     <VBtn

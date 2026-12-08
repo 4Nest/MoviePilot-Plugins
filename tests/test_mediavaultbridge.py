@@ -20,7 +20,9 @@ from app.plugins.mediavaultbridge.engine import (
     find_cloud_move_source_rule,
     is_monitor_busy,
     map_mp_path_to_mv,
+    match_companion_subtitle_rename,
     resolve_cloud_dir_to_strm,
+    resolve_cloud_library_base_from_mp_dir,
     summarize_offline_tasks,
     validate_neo_cloud_transfer_paths,
 )
@@ -723,6 +725,7 @@ def test_offline_completion_triggers_neo_u115_transfer_with_retry_and_cleanup() 
                 "watch_external_tasks": True,
                 "trigger_strm_after": True,  # 验证被 NEO 整理接管后不会对源目录误出 STRM
                 "trigger_neo_transfer": True,
+                "neo_transfer_engine": "neo_storage",
                 "neo_transfer_storage": "u115",
                 "neo_transfer_target_path": "/115中转",
                 "neo_transfer_type": "move",
@@ -879,3 +882,155 @@ def test_offline_completion_triggers_neo_u115_transfer_with_retry_and_cleanup() 
     assert api_res.success is True
     assert "/115中转" in api_res.message
     fake_transfer.manual_transfer.assert_called_once()
+
+
+def test_mv_cloud_proxy_transfer_renames_moves_subtitles_and_generates_strm() -> None:
+    """默认 Muvyo 代理模式免 MP 登 115：先改名后秒移、同步伴随字幕、清理空目录并精准生成 STRM。"""
+    rules = [
+        PathMappingRule(
+            mp_prefix="/media/link",
+            mv_cloud_prefix="/media",
+            mv_strm_prefix="/media/strm",
+            storage="115-default",
+            enabled=True,
+        )
+    ]
+    assert (
+        resolve_cloud_library_base_from_mp_dir("/media/link/Anime/日番", rules)
+        == "/media/Anime/日番"
+    )
+    assert (
+        match_companion_subtitle_rename(
+            "Show.01.mkv",
+            "示例番剧 - S01E01.mkv",
+            "Show.01.sc.ass",
+        )
+        == "示例番剧 - S01E01.sc.ass"
+    )
+
+    plugin = MediaVaultBridge()
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "mv_url": "http://192.168.2.110:7811",
+            "mv_api_key": "test-key",
+            "path_mappings": [
+                {
+                    "mp_prefix": "/media/link",
+                    "mv_cloud_prefix": "/media",
+                    "mv_strm_prefix": "/media/strm",
+                    "storage": "115-default",
+                    "enabled": True,
+                }
+            ],
+            "offline_download": {
+                "enabled": True,
+                "default_target_path": "/BT",
+                "trigger_neo_transfer": True,
+                "neo_transfer_engine": "auto",
+                "neo_transfer_target_path": "/media",
+                "neo_transfer_type": "move",
+                "neo_transfer_cleanup_empty_dir": True,
+                "neo_transfer_strm_after": True,
+            },
+        }
+    )
+
+    fake_client = MagicMock()
+    fake_client.is_configured.return_value = True
+    fake_client.monitor_config.return_value = {"rules": []}
+    fake_client.ensure_cloud_dir.return_value = "cid_season_01"
+
+    task_dir = {
+        "file_id": "dir_9001",
+        "name": "[LoliHouse] DemoShow - 01",
+        "path": "/BT/[LoliHouse] DemoShow - 01",
+        "is_dir": True,
+    }
+    video_entry = {
+        "file_id": "vid_9002",
+        "name": "DemoShow.01.mkv",
+        "path": "/BT/[LoliHouse] DemoShow - 01/DemoShow.01.mkv",
+        "is_dir": False,
+        "size": 800 * 1024 * 1024,
+    }
+    sub_entry = {
+        "file_id": "sub_9003",
+        "name": "DemoShow.01.sc.ass",
+        "path": "/BT/[LoliHouse] DemoShow - 01/DemoShow.01.sc.ass",
+        "is_dir": False,
+        "size": 45 * 1024,
+    }
+    browse_calls = {"task_dir": 0}
+
+    def _fake_browse(path: str = "/", storage: str = "115-default", limit: int = 200):
+        if path == "/BT":
+            return {"data": [task_dir]}
+        if path == "/BT/[LoliHouse] DemoShow - 01":
+            browse_calls["task_dir"] += 1
+            # 第一次递归收集文件，第二次（移动后）校验目录为空
+            return {"data": [video_entry, sub_entry] if browse_calls["task_dir"] <= 2 else []}
+        return {"data": []}
+
+    fake_client.browse_cloud.side_effect = _fake_browse
+    plugin._build_client = MagicMock(return_value=fake_client)
+    plugin._record_mv_cloud_transfer_history = MagicMock()
+    plugin._plan_mv_cloud_file_dest = MagicMock(
+        return_value=(
+            "/media/Anime/日番/示例番剧 (2026) {tmdb-10001}/Season 01/示例番剧 - S01E01 - [1080p].mkv",
+            SimpleNamespace(name="示例番剧"),
+            SimpleNamespace(title="示例番剧", type=SimpleNamespace(value="电视剧"), category="日番"),
+            "",
+        )
+    )
+
+    res = plugin.api_offline_transfer(
+        payload={
+            "info_hash": "hash_demo_1",
+            "name": "[LoliHouse] DemoShow - 01",
+            "file_id": "dir_9001",
+            "wp_path": "/BT",
+            "storage": "115-default",
+        }
+    )
+    assert res.success is True
+    assert res.data["moved_count"] == 1
+    assert res.data["sub_moved_count"] == 1
+    assert res.data["cleaned_empty_dir"] is True
+    fake_client.ensure_cloud_dir.assert_called_with(
+        "/media/Anime/日番/示例番剧 (2026) {tmdb-10001}/Season 01",
+        storage="115-default",
+        cid_cache={},
+    )
+    # move 模式先改名后移入目标目录，且同步改名并移入伴随字幕
+    fake_client.rename_115.assert_any_call(
+        file_id="vid_9002",
+        new_name="示例番剧 - S01E01 - [1080p].mkv",
+        storage="115-default",
+    )
+    fake_client.rename_115.assert_any_call(
+        file_id="sub_9003",
+        new_name="示例番剧 - S01E01 - [1080p].sc.ass",
+        storage="115-default",
+    )
+    fake_client.move_115.assert_any_call(
+        file_ids=["vid_9002"],
+        target_cid="cid_season_01",
+        storage="115-default",
+    )
+    fake_client.move_115.assert_any_call(
+        file_ids=["sub_9003"],
+        target_cid="cid_season_01",
+        storage="115-default",
+    )
+    fake_client.delete_115.assert_called_once_with(
+        ["dir_9001"],
+        storage="115-default",
+        delete_strm=False,
+    )
+    fake_client.strm_generate.assert_called_once_with(
+        source_dir="/media/Anime/日番/示例番剧 (2026) {tmdb-10001}/Season 01",
+        target_dir="/media/strm/Anime/日番/示例番剧 (2026) {tmdb-10001}/Season 01",
+        cloud="115-default",
+        overwrite=False,
+    )

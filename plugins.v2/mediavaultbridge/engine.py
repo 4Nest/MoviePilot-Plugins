@@ -741,3 +741,65 @@ def diff_external_offline_tasks(
         "next_seen": next_seen,
         "baseline_seeded": baseline_seeded,
     }
+
+
+def resolve_cloud_library_base_from_mp_dir(
+    mp_library_path: str,
+    mapping_rules: List[PathMappingRule],
+    fallback_cloud_base: str = "",
+    storage: str = "",
+) -> str:
+    """
+    将 MoviePilot 目录规则计算出的目标媒体库目录映射为 115 云盘目标分类目录。
+
+    例：`/media/link/Anime/日番` 命中 `mp_prefix=/media/link -> mv_cloud_prefix=/media`
+    后返回 `/media/Anime/日番`；若本身已是云盘前缀路径则直接返回。
+    """
+    norm_mp = normalize_posix_path(mp_library_path)
+    if norm_mp:
+        mapped = map_mp_path_to_mv(norm_mp, mapping_rules, use_parent_dir=False)
+        if mapped and mapped.get("cloud_dir"):
+            return normalize_posix_path(mapped["cloud_dir"])
+        target_storage = str(storage or "").strip()
+        for rule in sorted(
+            [r for r in mapping_rules if r.enabled and r.mv_cloud_prefix],
+            key=lambda r: (
+                1 if (target_storage and r.storage == target_storage) else 0,
+                len(r.mv_cloud_prefix),
+            ),
+            reverse=True,
+        ):
+            if norm_mp == rule.mv_cloud_prefix or norm_mp.startswith(f"{rule.mv_cloud_prefix}/"):
+                return norm_mp
+    return normalize_posix_path(fallback_cloud_base)
+
+
+def match_companion_subtitle_rename(
+    video_orig_name: str,
+    video_new_name: str,
+    sub_orig_name: str,
+    allow_single_fallback: bool = False,
+) -> Optional[str]:
+    """
+    按主视频重命名前后主干，为同目录伴随字幕计算同步改名后的目标文件名（保留语言后缀）。
+
+    例：video `Ep01.mkv` -> `剧名 - S01E01.mkv`，sub `Ep01.sc.ass` -> `剧名 - S01E01.sc.ass`。
+    """
+    v_orig = PurePosixPath(str(video_orig_name or "").strip())
+    v_new = PurePosixPath(str(video_new_name or "").strip())
+    s_orig = PurePosixPath(str(sub_orig_name or "").strip())
+    if not v_orig.stem or not v_new.stem or not s_orig.suffix:
+        return None
+
+    v_stem_lower = v_orig.stem.lower()
+    s_name = s_orig.name
+    s_name_lower = s_name.lower()
+    if s_name_lower.startswith(v_stem_lower):
+        tail = s_name[len(v_orig.stem) :]
+        if tail.startswith((".", "_", "-", " ")):
+            return f"{v_new.stem}{tail}"
+    if allow_single_fallback:
+        # 仅同目录唯一视频时允许保留字幕语言段（如 .zh-cn.ass / .sc.ass）
+        suffixes = s_orig.suffixes[-2:] if len(s_orig.suffixes) >= 2 and len(s_orig.suffixes[-2]) <= 10 else s_orig.suffixes[-1:]
+        return f"{v_new.stem}{''.join(suffixes)}"
+    return None

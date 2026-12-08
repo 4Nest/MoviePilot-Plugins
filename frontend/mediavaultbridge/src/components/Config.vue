@@ -46,6 +46,7 @@ interface PluginConfigForm {
     trigger_strm_after: boolean
     trigger_scrape_after: boolean
     trigger_neo_transfer: boolean
+    neo_transfer_engine: 'auto' | 'mv_cloud' | 'neo_storage'
     neo_transfer_storage: string
     neo_transfer_target_path: string
     neo_transfer_type: 'move' | 'copy'
@@ -53,6 +54,7 @@ interface PluginConfigForm {
     neo_transfer_type_folder: boolean
     neo_transfer_category_folder: boolean
     neo_transfer_cleanup_empty_dir: boolean
+    neo_transfer_strm_after: boolean
   }
 }
 
@@ -123,6 +125,7 @@ function defaultConfig(): PluginConfigForm {
       trigger_strm_after: false,
       trigger_scrape_after: false,
       trigger_neo_transfer: false,
+      neo_transfer_engine: 'auto',
       neo_transfer_storage: 'u115',
       neo_transfer_target_path: '',
       neo_transfer_type: 'move',
@@ -130,6 +133,7 @@ function defaultConfig(): PluginConfigForm {
       neo_transfer_type_folder: true,
       neo_transfer_category_folder: true,
       neo_transfer_cleanup_empty_dir: true,
+      neo_transfer_strm_after: true,
     },
   }
 }
@@ -680,7 +684,7 @@ function submit() {
         <div class="mv-cfg__section mv-cfg__section--divided">
           <div class="mv-cfg__section-title">离线完成后 NEO 云端识别整理</div>
           <div class="mv-cfg__section-desc">
-            任务完成后由 NEO 在 115 内云端识别重命名并秒移到中转目录，再由 Muvyo 目录监控移入 /media 生成 STRM（开启后自动跳过离线源目录的直接 STRM 生成；外部监听首次仅建基线不回溯历史）
+            任务完成后由 NEO 识别并按重命名模板在 115 内云端秒移归类（默认通过 Muvyo 云盘通道操作，无需 MP 重复登录 115；目标目录留空或填 /media 时自动按 MP 目录规则映射到 /media/Movie、Series、Anime 对应分类并精准出 STRM）
           </div>
 
           <div class="mv-switch-grid mt-3">
@@ -693,8 +697,16 @@ function submit() {
               :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
             />
             <VSwitch
+              v-model="form.offline_download.neo_transfer_strm_after"
+              label="整理落盘后自动为作品目录生成 STRM"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.trigger_neo_transfer"
+            />
+            <VSwitch
               v-model="form.offline_download.neo_transfer_type_folder"
-              label="整理时按电影 / 电视剧分目录"
+              label="未命中 MP 目录规则时按电影 / 电视剧分目录"
               color="primary"
               hide-details
               density="compact"
@@ -702,7 +714,7 @@ function submit() {
             />
             <VSwitch
               v-model="form.offline_download.neo_transfer_category_folder"
-              label="整理时按二级分类分目录"
+              label="未命中 MP 目录规则时按二级分类分目录"
               color="primary"
               hide-details
               density="compact"
@@ -724,16 +736,18 @@ function submit() {
               color="warning"
               hide-details
               density="compact"
-              :disabled="!form.offline_download.trigger_neo_transfer"
+              :disabled="
+                !form.offline_download.trigger_neo_transfer || form.offline_download.neo_transfer_engine !== 'neo_storage'
+              "
             />
           </div>
 
           <VRow dense class="mt-3">
-            <VCol cols="12" md="6">
+            <VCol cols="12" md="5">
               <VTextField
                 v-model="form.offline_download.neo_transfer_target_path"
-                label="NEO 整理输出中转目录（115 路径）"
-                placeholder="/115中转（由 Muvyo 目录监控移入 /media）"
+                label="整理输出目录（留空或填 /media 自动按 MP 分类映射）"
+                placeholder="/media（留空按 MP 规则自动归类到 Movie/Series/Anime）"
                 variant="outlined"
                 density="compact"
                 hide-details="auto"
@@ -743,13 +757,13 @@ function submit() {
                     icon="mdi-cloud-outline"
                     size="x-small"
                     variant="text"
-                    title="选择云盘中转目录"
+                    title="选择云盘目标目录"
                     @click.stop="
                       openPicker(
                         'cloud',
                         form.offline_download.neo_transfer_target_path || '/',
                         form.offline_download.default_storage || form.default_storage,
-                        '选择 NEO 整理输出中转目录',
+                        '选择 NEO 整理输出目录',
                         res => {
                           form.offline_download.neo_transfer_target_path = res.path
                         },
@@ -759,7 +773,23 @@ function submit() {
                 </template>
               </VTextField>
             </VCol>
-            <VCol cols="6" md="3">
+            <VCol cols="12" md="4">
+              <VSelect
+                v-model="form.offline_download.neo_transfer_engine"
+                label="115 云端执行通道"
+                :items="[
+                  { title: '自动 / Muvyo 代理（免 MP 登 115）', value: 'auto' },
+                  { title: '仅 Muvyo 云盘代理', value: 'mv_cloud' },
+                  { title: 'NEO 原生 115 存储', value: 'neo_storage' },
+                ]"
+                item-title="title"
+                item-value="value"
+                variant="outlined"
+                density="compact"
+                hide-details="auto"
+              />
+            </VCol>
+            <VCol cols="12" md="3">
               <VSelect
                 v-model="form.offline_download.neo_transfer_type"
                 label="云端整理方式"
@@ -769,16 +799,6 @@ function submit() {
                 ]"
                 item-title="title"
                 item-value="value"
-                variant="outlined"
-                density="compact"
-                hide-details="auto"
-              />
-            </VCol>
-            <VCol cols="6" md="3">
-              <VTextField
-                v-model="form.offline_download.neo_transfer_storage"
-                label="NEO 115 存储标识"
-                placeholder="u115"
                 variant="outlined"
                 density="compact"
                 hide-details="auto"
