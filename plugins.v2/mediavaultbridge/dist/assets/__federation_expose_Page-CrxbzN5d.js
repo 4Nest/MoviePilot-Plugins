@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import AppPage from './__federation_expose_AppPage-Dzsu6nuz.js';
+import AppPage from './__federation_expose_AppPage-Dl5L3kJt.js';
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 

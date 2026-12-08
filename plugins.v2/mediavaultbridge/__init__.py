@@ -33,6 +33,8 @@ from app.plugins.mediavaultbridge.engine import (
     extract_monitor_mapping_rules,
     extract_offline_urls,
     find_cloud_move_source_rule,
+    format_offline_complete_notice,
+    format_offline_failed_notice,
     is_monitor_busy,
     match_companion_subtitle_rename,
     normalize_posix_path,
@@ -126,10 +128,10 @@ class MediaVaultBridge(_PluginBase):
     plugin_name = "Muvyo 联动管家"
     plugin_desc = (
         "联动 Muvyo：115/BT 离线下载与分享转存、离线完成后 NEO 115 云端识别整理与 STRM、"
-        "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾、STRM 体检清理闭环。"
+        "整理历史 STRM/云盘路径透传、115 上传队列与风控护盾。"
     )
     plugin_icon = "cloud.png"
-    plugin_version = "1.6.2"
+    plugin_version = "1.7.0"
     plugin_author = "4Nest"
     author_url = "https://github.com/4Nest"
     plugin_label = "网盘,STRM,115,离线下载,联动"
@@ -948,6 +950,7 @@ class MediaVaultBridge(_PluginBase):
         failed_msgs: List[str] = []
         dest_dirs: List[str] = []
         dest_dirs_seen = set()
+        media_items: List[Dict[str, Any]] = []
 
         for dir_key, v_list in videos_by_dir.items():
             sub_list = list(subs_by_dir.get(dir_key) or [])
@@ -1008,13 +1011,41 @@ class MediaVaultBridge(_PluginBase):
                 if dest_parent not in dest_dirs_seen:
                     dest_dirs_seen.add(dest_parent)
                     dest_dirs.append(dest_parent)
+                v_size = int(v_item.get("size") or v_item.get("file_size") or 0)
                 self._record_mv_cloud_transfer_history(
                     src_path=v_path,
                     dest_path=dest_full,
                     mode=transfer_type,
                     meta=meta,
                     mediainfo=mediainfo,
-                    file_size=int(v_item.get("size") or v_item.get("file_size") or 0),
+                    file_size=v_size,
+                )
+                img_url = ""
+                try:
+                    img_url = str(mediainfo.get_message_image() or "").strip()
+                except Exception:
+                    img_url = ""
+                if not img_url:
+                    img_url = str(
+                        getattr(mediainfo, "backdrop_path", None)
+                        or getattr(mediainfo, "poster_path", None)
+                        or ""
+                    ).strip()
+                mtype_obj = getattr(mediainfo, "type", None)
+                media_items.append(
+                    {
+                        "title": str(getattr(mediainfo, "title", None) or getattr(meta, "name", None) or v_name).strip(),
+                        "year": str(getattr(mediainfo, "year", None) or getattr(meta, "year", None) or "").strip(),
+                        "media_type": str(getattr(mtype_obj, "value", mtype_obj) or "").strip(),
+                        "category": str(getattr(mediainfo, "category", None) or "").strip(),
+                        "season": getattr(meta, "begin_season", None),
+                        "episode": getattr(meta, "begin_episode", None),
+                        "size": v_size,
+                        "image": img_url,
+                        "dest_dir": dest_parent,
+                        "dest_name": dest_name,
+                        "strm_generated": False,
+                    }
                 )
 
                 # 同步伴随字幕
@@ -1072,6 +1103,7 @@ class MediaVaultBridge(_PluginBase):
 
         # 整理落盘后精准触发单作品目录 STRM 生成（若目标命中 MV move 中转规则会自动跳过交由监控）
         strm_notes: List[str] = []
+        strm_generated_dirs = set()
         if moved_count > 0 and bool(od.get("neo_transfer_strm_after", True)):
             for d_dir in dest_dirs:
                 done_actions = self._trigger_cloud_dir_post_actions(
@@ -1082,7 +1114,13 @@ class MediaVaultBridge(_PluginBase):
                     trigger_scrape=False,
                     source_label="云端整理",
                 )
+                if done_actions:
+                    strm_generated_dirs.add(d_dir)
                 strm_notes.extend(done_actions)
+        if strm_generated_dirs:
+            for m_it in media_items:
+                if m_it.get("dest_dir") in strm_generated_dirs:
+                    m_it["strm_generated"] = True
 
         if moved_count == 0 and skipped_count == 0:
             err_summary = "；".join(failed_msgs[:3]) or "未成功整理任何视频文件"
@@ -1124,6 +1162,7 @@ class MediaVaultBridge(_PluginBase):
             "failed": failed_msgs,
             "strm_notes": strm_notes,
             "cleaned_empty_dir": cleaned_empty_dir,
+            "media_items": media_items,
         }
 
     def _resolve_mv_offline_default_path(
@@ -1612,6 +1651,8 @@ class MediaVaultBridge(_PluginBase):
             final_completed: List[Dict[str, Any]] = []
             neo_handled_hashes = set()
             post_notes: List[str] = []
+            notice_extra_notes: List[str] = []
+            transferred_media_all: List[Dict[str, Any]] = []
             neo_transferred_count = 0
             deferred_locate_count = 0
 
@@ -1640,7 +1681,9 @@ class MediaVaultBridge(_PluginBase):
                                 t_res["message"],
                             )
                             continue
-                        post_notes.append(f"NEO定位超时({item.get('name') or ih})")
+                        warn_note = f"定位超时({item.get('name') or ih})"
+                        post_notes.append(f"NEO{warn_note}")
+                        notice_extra_notes.append(warn_note)
                         self._append_log(
                             "offline_download",
                             "warning",
@@ -1653,9 +1696,13 @@ class MediaVaultBridge(_PluginBase):
                         note = f"NEO整理({t_res['target_path']})"
                         if note not in post_notes:
                             post_notes.append(note)
+                        if isinstance(t_res.get("media_items"), list):
+                            transferred_media_all.extend(t_res["media_items"])
                     elif t_res["status"] == "error":
                         neo_handled_hashes.add(ih)
-                        post_notes.append(f"NEO整理失败({t_res['message'][:40]})")
+                        err_note = f"整理失败({t_res['message'][:40]})"
+                        post_notes.append(f"NEO{err_note}")
+                        notice_extra_notes.append(err_note)
                 final_completed.append(item)
 
             self._save_offline_tracker(next_tracker)
@@ -1668,7 +1715,7 @@ class MediaVaultBridge(_PluginBase):
                     for item in final_completed:
                         ih = str(item.get("info_hash") or "").strip().lower()
                         if ih and ih in neo_handled_hashes:
-                            # 已由 NEO 移入中转目录交由 MediaVault 目录监控接管，不再对离线源目录生成 STRM
+                            # 已由 NEO 移入中转目录交由 Muvyo 目录监控接管，不再对离线源目录生成 STRM
                             continue
                         wp_path = str(item.get("wp_path") or "").strip()
                         st = str(item.get("storage") or default_storage)
@@ -1685,10 +1732,8 @@ class MediaVaultBridge(_PluginBase):
                             source_label="离线完成",
                         )
                         post_notes.extend(done)
+                        notice_extra_notes.extend(done)
 
-                names = "\n".join(f"- {it.get('name') or it.get('info_hash')}" for it in final_completed[:5])
-                suffix = f"\n等共 {len(final_completed)} 项" if len(final_completed) > 5 else ""
-                post_line = f"\n自动联动：{'、'.join(post_notes)}" if post_notes else ""
                 self._append_log(
                     "offline_download",
                     "success",
@@ -1697,9 +1742,15 @@ class MediaVaultBridge(_PluginBase):
                     + (f"；联动={'、'.join(post_notes)}" if post_notes else ""),
                 )
                 if od.get("notify_on_complete", True):
+                    notice = format_offline_complete_notice(
+                        completed_tasks=final_completed,
+                        transferred_media=transferred_media_all,
+                        extra_notes=notice_extra_notes,
+                    )
                     self._send_notice(
-                        "Muvyo 离线下载已完成",
-                        f"以下离线任务已下载完成：\n{names}{suffix}{post_line}",
+                        notice["title"],
+                        notice["text"],
+                        image=notice.get("image"),
                     )
 
             if failed_all:
@@ -1714,10 +1765,8 @@ class MediaVaultBridge(_PluginBase):
                     names,
                 )
                 if od.get("notify_on_complete", True):
-                    self._send_notice(
-                        "Muvyo 离线下载失败",
-                        f"以下离线任务下载失败：\n{names}",
-                    )
+                    fail_notice = format_offline_failed_notice(failed_all)
+                    self._send_notice(fail_notice["title"], fail_notice["text"])
 
             return {
                 "success": True,
@@ -1731,16 +1780,19 @@ class MediaVaultBridge(_PluginBase):
         finally:
             self._offline_watch_lock.release()
 
-    def _send_notice(self, title: str, text: str) -> None:
-        """按全局通知开关发送 MoviePilot 系统消息。"""
+    def _send_notice(self, title: str, text: str, image: Optional[str] = None) -> None:
+        """按全局通知开关发送 MoviePilot 系统消息（支持可选海报图）。"""
         if not self._config.get("notify", True):
             return
         try:
-            self.post_message(
-                mtype=NotificationType.Plugin,
-                title=title,
-                text=text,
-            )
+            kwargs: Dict[str, Any] = {
+                "mtype": NotificationType.Plugin,
+                "title": title,
+                "text": text,
+            }
+            if image:
+                kwargs["image"] = image
+            self.post_message(**kwargs)
         except Exception as err:
             logger.warning(f"[MediaVaultBridge] 发送通知失败: {err}")
 
@@ -2296,34 +2348,6 @@ class MediaVaultBridge(_PluginBase):
                 "summary": "重试单个/批量 115 上传失败任务",
             },
             {
-                "path": "/strm/health",
-                "endpoint": self.api_strm_health,
-                "methods": ["GET"],
-                "auth": "bear",
-                "summary": "获取 STRM 清理扫描结果、播放健康异常与审计问题",
-            },
-            {
-                "path": "/strm/cleanup/execute",
-                "endpoint": self.api_strm_cleanup_execute,
-                "methods": ["POST"],
-                "auth": "bear",
-                "summary": "执行用户确认的失效 STRM 清理",
-            },
-            {
-                "path": "/strm/play-health/action",
-                "endpoint": self.api_strm_play_health_action,
-                "methods": ["POST"],
-                "auth": "bear",
-                "summary": "重建或标记 STRM 播放健康异常条目",
-            },
-            {
-                "path": "/strm/audit/resolve",
-                "endpoint": self.api_strm_audit_resolve,
-                "methods": ["POST"],
-                "auth": "bear",
-                "summary": "标记 STRM 审计问题已解决",
-            },
-            {
                 "path": "/actions/trigger",
                 "endpoint": self.api_trigger_action,
                 "methods": ["POST"],
@@ -2422,13 +2446,6 @@ class MediaVaultBridge(_PluginBase):
                 "summary": "查询 CloudGuard 最近风控事件",
             },
             {
-                "path": "/webhook/delete-confirm",
-                "endpoint": self.api_webhook_delete_confirm,
-                "methods": ["POST"],
-                "auth": "bear",
-                "summary": "确认或拒绝 Emby Webhook 待删片任务",
-            },
-            {
                 "path": "/logs",
                 "endpoint": self.api_get_logs,
                 "methods": ["GET"],
@@ -2497,17 +2514,13 @@ class MediaVaultBridge(_PluginBase):
         monitor_status: Dict[str, Any] = {}
         strm_stats: Dict[str, Any] = {}
         strm_gen_status: Dict[str, Any] = {}
-        cleanup_scan_status: Dict[str, Any] = {}
         drives: List[Dict[str, Any]] = []
         drives_summary: Dict[str, Any] = {}
         cloud_guard: Dict[str, Any] = {}
-        play_health: Dict[str, Any] = {}
-        audit_issues: Dict[str, Any] = {}
         orphan_status: Dict[str, Any] = {}
         offline_routes: Dict[str, Any] = {}
         offline_quota: Dict[str, Any] = {}
         offline_tasks_data: Dict[str, Any] = {}
-        delete_confirms_data: Dict[str, Any] = {}
         suggested_path_pairs: List[Dict[str, Any]] = []
 
         def _safe(label: str, fn) -> Tuple[str, Any, Optional[str]]:
@@ -2528,17 +2541,13 @@ class MediaVaultBridge(_PluginBase):
                 "monitor_status": ("监控状态", client.monitor_status),
                 "strm_stats": ("STRM统计", client.strm_stats),
                 "strm_gen_status": ("STRM状态", client.strm_generate_status),
-                "cleanup_scan_status": ("清理扫描状态", client.strm_cleanup_scan_status),
                 "cloud_drives": ("云盘实例", client.cloud_drives),
                 "cloud_guard": ("CloudGuard风控", client.cloud_guard_overview),
-                "play_health": ("播放健康", lambda: client.strm_play_health(days=7)),
-                "audit_issues": ("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True)),
                 "orphan_status": ("孤立索引", lambda: client.orphan_index_status(storage=default_storage)),
                 "monitor_config": ("监控规则", client.monitor_config),
                 "offline_routes": ("离线通道", client.offline_routes),
                 "offline_quota": ("离线配额", lambda: client.offline_quota(storage=offline_storage)),
                 "offline_tasks": ("离线任务", lambda: client.offline_tasks(storage=offline_storage, page=1)),
-                "delete_confirms": ("删片确认", client.webhook_delete_confirms),
             }
             fetched: Dict[str, Any] = {}
             with ThreadPoolExecutor(max_workers=6) as pool:
@@ -2553,19 +2562,15 @@ class MediaVaultBridge(_PluginBase):
             monitor_status = fetched.get("monitor_status") or {}
             strm_stats = fetched.get("strm_stats") or {}
             strm_gen_status = fetched.get("strm_gen_status") or {}
-            cleanup_scan_status = fetched.get("cleanup_scan_status") or {}
             cd = fetched.get("cloud_drives") or {}
             if isinstance(cd, dict):
                 drives = cd.get("instances") if isinstance(cd.get("instances"), list) else []
                 drives_summary = cd.get("summary") if isinstance(cd.get("summary"), dict) else {}
             cloud_guard = fetched.get("cloud_guard") or {}
-            play_health = fetched.get("play_health") or {}
-            audit_issues = fetched.get("audit_issues") or {}
             orphan_status = fetched.get("orphan_status") or {}
             offline_routes = fetched.get("offline_routes") or {}
             offline_quota = fetched.get("offline_quota") or {}
             offline_tasks_data = fetched.get("offline_tasks") or {}
-            delete_confirms_data = fetched.get("delete_confirms") or {}
 
             mc = fetched.get("monitor_config") or {}
             seen_pairs = set()
@@ -2595,16 +2600,10 @@ class MediaVaultBridge(_PluginBase):
                 )
 
         guard_risk = extract_cloud_guard_risk(cloud_guard)
-        audit_list = audit_issues.get("issues") if isinstance(audit_issues, dict) else []
         offline_task_list = (
             offline_tasks_data.get("tasks") if isinstance(offline_tasks_data.get("tasks"), list) else []
         )
         offline_counts = summarize_offline_tasks(offline_task_list)
-        delete_confirm_items = (
-            delete_confirms_data.get("items")
-            if isinstance(delete_confirms_data.get("items"), list)
-            else []
-        )
         return schemas.Response(
             success=True,
             data={
@@ -2616,20 +2615,12 @@ class MediaVaultBridge(_PluginBase):
                 "monitor_status": monitor_status,
                 "strm_stats": strm_stats,
                 "strm_gen_status": strm_gen_status,
-                "cleanup_scan_status": cleanup_scan_status,
                 "drives": drives or [],
                 "drives_summary": drives_summary,
                 "cloud_guard": {
                     **(cloud_guard if isinstance(cloud_guard, dict) else {}),
                     "risk": guard_risk,
                 },
-                "play_health_summary": {
-                    "total": int(play_health.get("total") or 0) if isinstance(play_health, dict) else 0,
-                    "total_failures": int(play_health.get("total_failures") or 0) if isinstance(play_health, dict) else 0,
-                    "reasons": play_health.get("reasons") if isinstance(play_health, dict) else [],
-                },
-                "audit_unresolved_count": len(audit_list) if isinstance(audit_list, list) else 0,
-                "delete_confirms_count": len(delete_confirm_items),
                 "offline_summary": {
                     "storage": self._resolve_offline_storage(),
                     "total": int(offline_tasks_data.get("total") or offline_counts["total"]),
@@ -2818,9 +2809,6 @@ class MediaVaultBridge(_PluginBase):
                     return schemas.Response(success=False, message="请填写需要刮削的目录路径")
                 res = client.scrape_directory(target_dir=target_dir, overwrite=bool(payload.get("overwrite", False)))
                 label = f"目录刮削 ({target_dir})"
-            elif action == "cleanup_scan":
-                res = client.strm_cleanup_scan(strm_dir=target_dir, cloud_dir=source_dir, storage=storage)
-                label = "失效 STRM 清理扫描"
             elif action == "orphan_scan":
                 res = client.orphan_index_scan(storage=storage, path=source_dir)
                 label = "网盘孤立索引扫描"
@@ -2831,9 +2819,6 @@ class MediaVaultBridge(_PluginBase):
                 )
                 res = client.clear_offline115_attempts(attempts_dir=attempts_dir)
                 label = f"清理 115 尝试锁（已删除 {res.get('deleted', 0)} 个 JSON）"
-            elif action == "strm_audit_scan":
-                res = client.strm_audit_scan()
-                label = "STRM 健康审计扫描"
             else:
                 return schemas.Response(success=False, message=f"未知操作类型: {action}")
 
@@ -3221,30 +3206,6 @@ class MediaVaultBridge(_PluginBase):
         except Exception as err:
             return schemas.Response(success=False, message=str(err))
 
-    def api_webhook_delete_confirm(
-        self,
-        payload: Dict[str, Any] = Body(default_factory=dict),
-        _: User = Depends(get_current_admin),
-    ) -> schemas.Response:
-        """确认或拒绝 Emby Webhook 触发的待确认删片项。"""
-        token = str(payload.get("token") or "").strip()
-        action = str(payload.get("action") or "confirm").strip()
-        file_id = str(payload.get("file_id") or "").strip()
-        if not token:
-            return schemas.Response(success=False, message="缺少确认 token")
-        try:
-            client = self._build_client()
-            if action == "reject":
-                res = client.webhook_delete_reject(token=token)
-                self._append_log("webhook_delete", "success", "已拒绝 Emby 待确认删片", f"token={token[:12]}")
-                return schemas.Response(success=True, message="已拒绝该删片请求", data=res)
-            res = client.webhook_delete_confirm(token=token, file_id=file_id)
-            self._append_log("webhook_delete", "warning", "已确认执行 Emby 删片", f"token={token[:12]}")
-            return schemas.Response(success=True, message="已确认执行删片", data=res)
-        except Exception as err:
-            self._append_log("webhook_delete", "error", f"处理待确认删片失败({action})", str(err))
-            return schemas.Response(success=False, message=str(err))
-
     def api_browse_dir(
         self,
         mode: str = "cloud",
@@ -3389,110 +3350,6 @@ class MediaVaultBridge(_PluginBase):
             return schemas.Response(success=False, message=f"未知队列操作: {action}")
         except Exception as err:
             self._append_log("queue_action", "error", f"队列操作失败({action})", str(err))
-            return schemas.Response(success=False, message=str(err))
-
-    def api_strm_health(
-        self,
-        days: int = 7,
-        _: User = Depends(get_current_admin),
-    ) -> schemas.Response:
-        """聚合 STRM 失效清理扫描结果、播放健康异常明细与审计问题列表。"""
-        client = self._build_client()
-        if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
-        errors: List[str] = []
-
-        def _safe(label: str, fn):
-            try:
-                return fn()
-            except Exception as err:
-                errors.append(f"{label}: {err}")
-                return {}
-
-        cleanup = _safe("清理扫描状态", client.strm_cleanup_scan_status)
-        play_health = _safe("播放健康", lambda: client.strm_play_health(days=days))
-        audit = _safe("STRM审计", lambda: client.strm_audit_issues(unresolved_only=True))
-        gen_status = _safe("STRM生成状态", client.strm_generate_status)
-        del_confirms = _safe("删片确认", client.webhook_delete_confirms)
-
-        return schemas.Response(
-            success=True,
-            data={
-                "errors": errors,
-                "cleanup": cleanup if isinstance(cleanup, dict) else {},
-                "play_health": play_health if isinstance(play_health, dict) else {},
-                "audit_issues": (audit.get("issues") if isinstance(audit, dict) else []) or [],
-                "strm_gen_status": gen_status if isinstance(gen_status, dict) else {},
-                "delete_confirms": (del_confirms.get("items") if isinstance(del_confirms, dict) else []) or [],
-            },
-        )
-
-    def api_strm_cleanup_execute(
-        self,
-        payload: Dict[str, Any] = Body(default_factory=dict),
-        _: User = Depends(get_current_admin),
-    ) -> schemas.Response:
-        """执行用户复核勾选的失效 STRM 清理。"""
-        client = self._build_client()
-        if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
-        items = payload.get("items")
-        if not isinstance(items, list) or not items:
-            return schemas.Response(success=False, message="请至少勾选一条待清理的失效 STRM")
-        try:
-            res = client.strm_cleanup_execute(items=items)
-            self._append_log("strm_cleanup", "success", f"执行失效 STRM 清理（{len(items)} 项）", str(res)[:300])
-            return schemas.Response(success=True, message=f"已提交清理 {len(items)} 项失效 STRM", data=res)
-        except Exception as err:
-            self._append_log("strm_cleanup", "error", "执行失效 STRM 清理失败", str(err))
-            return schemas.Response(success=False, message=str(err))
-
-    def api_strm_play_health_action(
-        self,
-        payload: Dict[str, Any] = Body(default_factory=dict),
-        _: User = Depends(get_current_admin),
-    ) -> schemas.Response:
-        """对播放健康异常条目执行重建 STRM 或标记已处理/忽略。"""
-        client = self._build_client()
-        if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
-        keys = payload.get("keys")
-        action = str(payload.get("action") or "regenerate").strip()
-        if not isinstance(keys, list) or not keys:
-            return schemas.Response(success=False, message="请至少选择一条异常条目")
-        clean_keys = [str(k) for k in keys if k]
-        try:
-            if action == "regenerate":
-                res = client.strm_play_health_regenerate(keys=clean_keys)
-                self._append_log("strm_health", "success", f"重建 {len(clean_keys)} 项异常 STRM", str(res)[:300])
-                return schemas.Response(success=True, message=f"已触发重建 {len(clean_keys)} 项 STRM", data=res)
-            if action in ("handle", "ignore", "reopen"):
-                res = client.strm_play_health_set_state(keys=clean_keys, action=action)
-                label_map = {"handle": "已处理", "ignore": "忽略", "reopen": "重新打开"}
-                self._append_log("strm_health", "success", f"将 {len(clean_keys)} 项异常标记为{label_map[action]}", "")
-                return schemas.Response(success=True, message=f"已标记 {len(clean_keys)} 项为{label_map[action]}", data=res)
-            return schemas.Response(success=False, message=f"未知操作: {action}")
-        except Exception as err:
-            self._append_log("strm_health", "error", f"STRM 异常处置失败({action})", str(err))
-            return schemas.Response(success=False, message=str(err))
-
-    def api_strm_audit_resolve(
-        self,
-        payload: Dict[str, Any] = Body(default_factory=dict),
-        _: User = Depends(get_current_admin),
-    ) -> schemas.Response:
-        """将 STRM 审计问题标记为已解决。"""
-        client = self._build_client()
-        if not client.is_configured():
-            return schemas.Response(success=False, message="请先配置 Muvyo 地址与 API Key")
-        issue_id = str(payload.get("id") or "").strip()
-        if not issue_id:
-            return schemas.Response(success=False, message="缺少问题 ID")
-        try:
-            res = client.strm_audit_resolve(issue_id=issue_id)
-            self._append_log("strm_audit", "success", f"标记 STRM 审计问题 {issue_id} 已解决", "")
-            return schemas.Response(success=True, message="已标记为已解决", data=res)
-        except Exception as err:
             return schemas.Response(success=False, message=str(err))
 
     def api_get_logs(

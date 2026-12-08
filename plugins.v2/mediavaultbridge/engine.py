@@ -815,3 +815,188 @@ def match_companion_subtitle_rename(
         suffixes = s_orig.suffixes[-2:] if len(s_orig.suffixes) >= 2 and len(s_orig.suffixes[-2]) <= 10 else s_orig.suffixes[-1:]
         return f"{v_new.stem}{''.join(suffixes)}"
     return None
+
+
+def _format_size_human(size_bytes: int) -> str:
+    """将字节数格式化为紧凑人类可读体积文本。"""
+    val = int(size_bytes or 0)
+    if val <= 0:
+        return ""
+    if val >= 1024**3:
+        return f"{val / (1024**3):.2f} GB"
+    if val >= 1024**2:
+        return f"{val / (1024**2):.1f} MB"
+    if val >= 1024:
+        return f"{val / 1024:.1f} KB"
+    return f"{val} B"
+
+
+def _format_season_episode_summary(items: List[Dict[str, Any]]) -> str:
+    """将多集 (season, episode) 列表压缩为紧凑范围描述（如 S01E05–E07（共 3 集））。"""
+    by_season: Dict[int, List[int]] = {}
+    for it in items:
+        ep = it.get("episode")
+        if ep is None:
+            continue
+        try:
+            ep_num = int(ep)
+            se_num = int(it.get("season") if it.get("season") is not None else 1)
+        except (TypeError, ValueError):
+            continue
+        by_season.setdefault(se_num, []).append(ep_num)
+
+    if not by_season:
+        return ""
+
+    parts: List[str] = []
+    total_eps = 0
+    for se_num in sorted(by_season.keys()):
+        eps = sorted(set(by_season[se_num]))
+        total_eps += len(eps)
+        ranges: List[str] = []
+        start = prev = eps[0]
+        for cur in eps[1:]:
+            if cur == prev + 1:
+                prev = cur
+            else:
+                ranges.append(f"E{start:02d}" if start == prev else f"E{start:02d}–E{prev:02d}")
+                start = prev = cur
+        ranges.append(f"E{start:02d}" if start == prev else f"E{start:02d}–E{prev:02d}")
+        parts.append(f"S{se_num:02d}" + "、".join(ranges))
+
+    joined = " / ".join(parts)
+    if total_eps > 1:
+        return f"{joined}（共 {total_eps} 集）"
+    return joined
+
+
+def format_offline_complete_notice(
+    completed_tasks: List[Dict[str, Any]],
+    transferred_media: Optional[List[Dict[str, Any]]] = None,
+    extra_notes: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    组装适配 MoviePilot Telegram Rich Message 双栏卡片与通用渠道的离线完成通知。
+
+    - 已由 NEO 识别整理时按作品聚合展示（带海报、分类、合并集数、总体积、STRM 状态与反引号目录，
+      避免裸 `/Season` 触发 Telegram 斜杠命令蓝字高亮）；
+    - 未启用自动整理时展示精简离线汇总卡片。
+    """
+    media_list = [m for m in (transferred_media or []) if isinstance(m, dict) and m.get("title")]
+    notes = [str(n).strip() for n in (extra_notes or []) if str(n).strip()]
+
+    if media_list:
+        groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        group_order: List[Tuple[str, str]] = []
+        for m in media_list:
+            key = (str(m.get("title") or "").strip(), str(m.get("year") or "").strip())
+            if key not in groups:
+                groups[key] = []
+                group_order.append(key)
+            groups[key].append(m)
+
+        first_image = next((str(m.get("image") or "").strip() for m in media_list if m.get("image")), "")
+        total_size = sum(int(m.get("size") or 0) for m in media_list)
+        if total_size <= 0:
+            total_size = sum(int(t.get("size") or 0) for t in (completed_tasks or []) if isinstance(t, dict))
+        any_strm = any(bool(m.get("strm_generated")) for m in media_list)
+
+        if len(group_order) == 1:
+            show_title, show_year = group_order[0]
+            display_title = f"{show_title} ({show_year})" if show_year else show_title
+            title = f"{display_title} 离线入库完成"
+            first = media_list[0]
+            mtype = str(first.get("media_type") or "").strip()
+            mcat = str(first.get("category") or "").strip()
+            cat_text = " / ".join(p for p in (mtype, mcat) if p) or "媒体库"
+            ep_summary = _format_season_episode_summary(media_list)
+            size_text = _format_size_human(total_size)
+            dest_dirs = list(dict.fromkeys(str(m.get("dest_dir") or "").strip() for m in media_list if m.get("dest_dir")))
+
+            lines = [f"分类：{cat_text}"]
+            if ep_summary:
+                lines.append(f"集数：{ep_summary}")
+            elif len(media_list) > 1:
+                lines.append(f"数量：{len(media_list)} 个视频")
+            if size_text:
+                lines.append(f"大小：{size_text}")
+            lines.append(f"STRM：{'已生成' if any_strm else '未触发'}")
+            if not ep_summary and len(media_list) == 1 and first.get("dest_name"):
+                lines.append(f"文件：{first['dest_name']}")
+            if dest_dirs:
+                dir_display = dest_dirs[0] if len(dest_dirs) == 1 else "、".join(dest_dirs[:2])
+                lines.append(f"目录：{dir_display}")
+            if notes:
+                lines.append(f"备注：{'；'.join(notes[:3])}")
+            return {"title": title, "text": "\n".join(lines), "image": first_image or None}
+
+        # 多部不同作品汇总
+        title = f"Muvyo 离线入库完成（{len(group_order)} 部 · {len(media_list)} 项）"
+        size_text = _format_size_human(total_size)
+        lines = [
+            f"入库：{len(group_order)} 部 / {len(media_list)} 个视频",
+            f"STRM：{'已生成' if any_strm else '未触发'}",
+        ]
+        if size_text:
+            lines.append(f"大小：{size_text}")
+        if notes:
+            lines.append(f"备注：{'；'.join(notes[:3])}")
+        detail_lines: List[str] = []
+        for g_title, g_year in group_order[:6]:
+            g_items = groups[(g_title, g_year)]
+            g_label = f"{g_title} ({g_year})" if g_year else g_title
+            g_ep = _format_season_episode_summary(g_items)
+            g_size = _format_size_human(sum(int(x.get("size") or 0) for x in g_items))
+            meta_parts = [p for p in (g_ep or (f"{len(g_items)} 个视频" if len(g_items) > 1 else ""), g_size) if p]
+            detail_lines.append(f"- {g_label}" + (f" · {' · '.join(meta_parts)}" if meta_parts else ""))
+        if len(group_order) > 6:
+            detail_lines.append(f"- 等共 {len(group_order)} 部作品")
+        lines.append("清单：\n" + "\n".join(detail_lines))
+        return {"title": title, "text": "\n".join(lines), "image": first_image or None}
+
+    # 未启用自动整理或无媒体详情的纯离线完成卡片
+    count = len(completed_tasks or [])
+    total_size = sum(int(t.get("size") or 0) for t in (completed_tasks or []) if isinstance(t, dict))
+    size_text = _format_size_human(total_size)
+    storages = list(dict.fromkeys(str(t.get("storage") or "").strip() for t in (completed_tasks or []) if t.get("storage")))
+    wp_dirs = list(dict.fromkeys(str(t.get("wp_path") or "").strip() for t in (completed_tasks or []) if t.get("wp_path")))
+    title = f"Muvyo 离线下载完成（{count} 项）" if count > 1 else "Muvyo 离线下载完成"
+    lines = [f"数量：{count} 项"]
+    if size_text:
+        lines.append(f"大小：{size_text}")
+    if storages:
+        lines.append(f"存储：{storages[0]}")
+    if wp_dirs:
+        lines.append(f"目录：{wp_dirs[0]}")
+    if notes:
+        lines.append(f"联动：{'；'.join(notes[:3])}")
+    task_lines = [
+        f"- {str(t.get('name') or t.get('info_hash') or '-')}"
+        for t in (completed_tasks or [])[:5]
+        if isinstance(t, dict)
+    ]
+    if count > 5:
+        task_lines.append(f"- 等共 {count} 项")
+    if task_lines:
+        lines.append("任务：\n" + "\n".join(task_lines))
+    return {"title": title, "text": "\n".join(lines), "image": None}
+
+
+def format_offline_failed_notice(failed_tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """组装简洁结构化的离线下载失败通知卡片。"""
+    count = len(failed_tasks or [])
+    title = f"Muvyo 离线下载失败（{count} 项）" if count > 1 else "Muvyo 离线下载失败"
+    storages = list(dict.fromkeys(str(t.get("storage") or "").strip() for t in (failed_tasks or []) if t.get("storage")))
+    lines = [f"失败：{count} 项"]
+    if storages:
+        lines.append(f"存储：{storages[0]}")
+    detail_lines = [
+        f"- {str(t.get('name') or t.get('info_hash') or '-')}（{t.get('status_text') or '失败'}）"
+        for t in (failed_tasks or [])[:5]
+        if isinstance(t, dict)
+    ]
+    if count > 5:
+        detail_lines.append(f"- 等共 {count} 项")
+    if detail_lines:
+        lines.append("明细：\n" + "\n".join(detail_lines))
+    return {"title": title, "text": "\n".join(lines), "image": None}

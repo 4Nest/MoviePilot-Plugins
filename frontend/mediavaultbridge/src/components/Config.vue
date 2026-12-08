@@ -162,6 +162,8 @@ function mergeInitial(raw: any): PluginConfigForm {
 
 const form = ref<PluginConfigForm>(mergeInitial(props.initialConfig))
 const activeTab = ref<'base' | 'inbox' | 'retry'>('base')
+const showInboxAdv = ref(false)
+const showRetryAdv = ref(false)
 const testing = ref(false)
 const importingMappings = ref(false)
 const testResult = reactive<{ ok: boolean | null; msg: string }>({ ok: null, msg: '' })
@@ -337,7 +339,7 @@ function submit() {
           @click="activeTab = 'retry'"
         >
           <VIcon icon="mdi-shield-check-outline" size="15" />
-          上传重试与风控
+          上传与风控
         </button>
       </div>
 
@@ -347,14 +349,14 @@ function submit() {
           <div class="mv-switch-grid">
             <VSwitch
               v-model="form.enabled"
-              label="启用 Muvyo 联动管家"
+              label="启用插件"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.notify"
-              label="发送联动与异常通知"
+              label="消息通知"
               color="primary"
               hide-details
               density="compact"
@@ -365,42 +367,42 @@ function submit() {
             <VCol cols="12" md="6">
               <VTextField
                 v-model="form.mv_url"
-                label="Muvyo 服务地址"
+                label="服务地址"
                 placeholder="http://192.168.2.110:7811"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
             <VCol cols="12" md="6">
               <VTextField
                 v-model="form.mv_api_key"
-                label="API Key (X-API-Key)"
+                label="API Key"
                 type="password"
-                placeholder="Muvyo 系统设置生成的 API Key"
+                placeholder="Muvyo 系统设置的 X-API-Key"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
-            <VCol cols="12" md="8">
+            <VCol cols="8" md="8">
               <VTextField
                 v-model="form.default_storage"
-                label="默认云盘存储标识"
+                label="默认存储"
                 placeholder="115-default"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
-            <VCol cols="12" md="4">
+            <VCol cols="4" md="4">
               <VTextField
                 v-model.number="form.timeout"
-                label="请求超时(秒)"
+                label="超时(秒)"
                 type="number"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
           </VRow>
@@ -427,19 +429,18 @@ function submit() {
         </div>
 
         <div class="mv-cfg__section mv-cfg__section--divided">
-          <div class="mv-cfg__section-title">原生「整理历史」路径桥接</div>
-          <div class="mv-cfg__section-desc">在 MoviePilot 整理历史展示 `[STRM]` 与 `[云盘]` 路径</div>
-          <div class="mv-switch-grid mt-3">
+          <div class="mv-cfg__section-title">整理历史路径</div>
+          <div class="mv-switch-grid mt-2">
             <VSwitch
               v-model="form.history_bridge.enabled"
-              label="启用整理历史路径展示"
+              label="展示 STRM / 云盘路径"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.history_bridge.query_mv_fallback"
-              label="未命中规则时查 MV 索引兜底"
+              label="未命中时查索引兜底"
               color="primary"
               hide-details
               density="compact"
@@ -450,10 +451,7 @@ function submit() {
 
         <div class="mv-cfg__section mv-cfg__section--divided">
           <div class="mv-cfg__section-head">
-            <div>
-              <div class="mv-cfg__section-title">路径映射规则</div>
-              <div class="mv-cfg__section-desc">MP 路径 → Muvyo 云盘与 STRM 前缀映射</div>
-            </div>
+            <div class="mv-cfg__section-title">路径映射</div>
             <div class="d-flex flex-wrap ga-2">
               <VBtn
                 size="small"
@@ -462,10 +460,10 @@ function submit() {
                 :loading="importingMappings"
                 @click="importMappingsFromMv"
               >
-                从 Muvyo 导入
+                导入规则
               </VBtn>
               <VBtn size="small" variant="tonal" color="primary" prepend-icon="mdi-plus" @click="addMapping">
-                新增映射
+                新增
               </VBtn>
             </div>
           </div>
@@ -493,7 +491,7 @@ function submit() {
               <VCol cols="12" md="3">
                 <VTextField
                   v-model="item.mv_cloud_prefix"
-                  label="MV 云盘前缀"
+                  label="云盘前缀"
                   placeholder="/media"
                   variant="outlined"
                   density="compact"
@@ -504,7 +502,7 @@ function submit() {
                       icon="mdi-cloud-outline"
                       size="x-small"
                       variant="text"
-                      title="浏览云盘目录"
+                      title="选择云盘目录"
                       @click.stop="
                         openPicker('cloud', item.mv_cloud_prefix || '/', item.storage, '选择云盘前缀', res => {
                           item.mv_cloud_prefix = res.path
@@ -518,7 +516,7 @@ function submit() {
               <VCol cols="12" md="3">
                 <VTextField
                   v-model="item.mv_strm_prefix"
-                  label="MV STRM 前缀"
+                  label="STRM 前缀"
                   placeholder="/media/strm"
                   variant="outlined"
                   density="compact"
@@ -529,7 +527,7 @@ function submit() {
                       icon="mdi-folder-outline"
                       size="x-small"
                       variant="text"
-                      title="浏览本地目录"
+                      title="选择本地目录"
                       @click.stop="
                         openPicker('local', item.mv_strm_prefix || '/', item.storage, '选择 STRM 目录前缀', res => {
                           item.mv_strm_prefix = res.path
@@ -560,20 +558,19 @@ function submit() {
       <!-- Tab 2: 离线与转存 -->
       <div v-else-if="activeTab === 'inbox'" class="mv-cfg__panel">
         <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">115 / 云盘离线下载联动</div>
-          <div class="mv-cfg__section-desc">消息通道自动识别磁力与电驴链接，支持完成后通知与自动出 STRM</div>
+          <div class="mv-cfg__section-title">115 离线下载</div>
 
-          <div class="mv-switch-grid mt-3">
+          <div class="mv-switch-grid mt-2">
             <VSwitch
               v-model="form.offline_download.enabled"
-              label="启用离线下载联动"
+              label="启用离线联动"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.offline_download.listen_user_message"
-              label="消息自动离线（仅磁力/电驴）"
+              label="消息自动离线"
               color="primary"
               hide-details
               density="compact"
@@ -581,7 +578,7 @@ function submit() {
             />
             <VSwitch
               v-model="form.offline_download.watch_completion"
-              label="追踪离线任务完成状态"
+              label="追踪任务完成"
               color="primary"
               hide-details
               density="compact"
@@ -589,7 +586,7 @@ function submit() {
             />
             <VSwitch
               v-model="form.offline_download.watch_external_tasks"
-              label="同时监听 Muvyo 外部提交的离线任务"
+              label="监听外部任务"
               color="primary"
               hide-details
               density="compact"
@@ -597,65 +594,23 @@ function submit() {
             />
             <VSwitch
               v-model="form.offline_download.notify_on_complete"
-              label="离线完成 / 失败推送通知"
+              label="完成 / 失败通知"
               color="primary"
               hide-details
               density="compact"
               :disabled="!form.offline_download.enabled || !form.offline_download.watch_completion"
             />
-            <VSwitch
-              v-model="form.offline_download.trigger_strm_after"
-              label="完成后自动增量生成 STRM"
-              color="primary"
-              hide-details
-              density="compact"
-              :disabled="
-                !form.offline_download.enabled ||
-                !form.offline_download.watch_completion ||
-                form.offline_download.trigger_neo_transfer
-              "
-            />
-            <VSwitch
-              v-model="form.offline_download.trigger_scrape_after"
-              label="完成后自动触发目录刮削"
-              color="primary"
-              hide-details
-              density="compact"
-              :disabled="
-                !form.offline_download.enabled ||
-                !form.offline_download.watch_completion ||
-                form.offline_download.trigger_neo_transfer
-              "
-            />
-            <VSwitch
-              v-model="form.offline_download.delete_after_upload"
-              label="BT 桥接上传后删除本地文件"
-              color="warning"
-              hide-details
-              density="compact"
-              :disabled="!form.offline_download.enabled"
-            />
           </div>
 
           <VRow dense class="mt-3">
-            <VCol cols="12" md="4">
-              <VTextField
-                v-model="form.offline_download.default_storage"
-                label="离线存储标识（留空用全局默认）"
-                placeholder="115-default"
-                variant="outlined"
-                density="compact"
-                hide-details="auto"
-              />
-            </VCol>
             <VCol cols="12" md="8">
               <VTextField
                 v-model="form.offline_download.default_target_path"
-                label="默认离线保存目录"
-                placeholder="/media/Inbox"
+                label="离线目录"
+                placeholder="/BT"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               >
                 <template #append-inner>
                   <VBtn
@@ -678,19 +633,26 @@ function submit() {
                 </template>
               </VTextField>
             </VCol>
+            <VCol cols="12" md="4">
+              <VTextField
+                v-model="form.offline_download.default_storage"
+                label="离线存储"
+                placeholder="默认跟随全局"
+                variant="outlined"
+                density="compact"
+                hide-details
+              />
+            </VCol>
           </VRow>
         </div>
 
         <div class="mv-cfg__section mv-cfg__section--divided">
-          <div class="mv-cfg__section-title">离线完成后 NEO 云端识别整理</div>
-          <div class="mv-cfg__section-desc">
-            任务完成后由 NEO 识别并按重命名模板在 115 内云端秒移归类（默认通过 Muvyo 云盘通道操作，无需 MP 重复登录 115；目标目录留空或填 /media 时自动按 MP 目录规则映射到 /media/Movie、Series、Anime 对应分类并精准出 STRM）
-          </div>
+          <div class="mv-cfg__section-title">自动识别整理</div>
 
-          <div class="mv-switch-grid mt-3">
+          <div class="mv-switch-grid mt-2">
             <VSwitch
               v-model="form.offline_download.trigger_neo_transfer"
-              label="离线完成后自动调用 NEO 识别整理"
+              label="完成后 NEO 整理"
               color="primary"
               hide-details
               density="compact"
@@ -698,23 +660,7 @@ function submit() {
             />
             <VSwitch
               v-model="form.offline_download.neo_transfer_strm_after"
-              label="整理落盘后自动为作品目录生成 STRM"
-              color="primary"
-              hide-details
-              density="compact"
-              :disabled="!form.offline_download.trigger_neo_transfer"
-            />
-            <VSwitch
-              v-model="form.offline_download.neo_transfer_type_folder"
-              label="未命中 MP 目录规则时按电影 / 电视剧分目录"
-              color="primary"
-              hide-details
-              density="compact"
-              :disabled="!form.offline_download.trigger_neo_transfer"
-            />
-            <VSwitch
-              v-model="form.offline_download.neo_transfer_category_folder"
-              label="未命中 MP 目录规则时按二级分类分目录"
+              label="入库后生成 STRM"
               color="primary"
               hide-details
               density="compact"
@@ -722,22 +668,12 @@ function submit() {
             />
             <VSwitch
               v-model="form.offline_download.neo_transfer_cleanup_empty_dir"
-              label="移动后清理空离线任务子目录"
+              label="清理空任务目录"
               color="primary"
               hide-details
               density="compact"
               :disabled="
                 !form.offline_download.trigger_neo_transfer || form.offline_download.neo_transfer_type !== 'move'
-              "
-            />
-            <VSwitch
-              v-model="form.offline_download.neo_transfer_scrape"
-              label="中转整理时同时刮削（建议关闭）"
-              color="warning"
-              hide-details
-              density="compact"
-              :disabled="
-                !form.offline_download.trigger_neo_transfer || form.offline_download.neo_transfer_engine !== 'neo_storage'
               "
             />
           </div>
@@ -746,11 +682,11 @@ function submit() {
             <VCol cols="12" md="5">
               <VTextField
                 v-model="form.offline_download.neo_transfer_target_path"
-                label="整理输出目录（留空或填 /media 自动按 MP 分类映射）"
-                placeholder="/media（留空按 MP 规则自动归类到 Movie/Series/Anime）"
+                label="目标库目录"
+                placeholder="/media（留空按 MP 自动分类）"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               >
                 <template #append-inner>
                   <VBtn
@@ -763,7 +699,7 @@ function submit() {
                         'cloud',
                         form.offline_download.neo_transfer_target_path || '/',
                         form.offline_download.default_storage || form.default_storage,
-                        '选择 NEO 整理输出目录',
+                        '选择整理目标目录',
                         res => {
                           form.offline_download.neo_transfer_target_path = res.path
                         },
@@ -773,55 +709,120 @@ function submit() {
                 </template>
               </VTextField>
             </VCol>
-            <VCol cols="12" md="4">
+            <VCol cols="7" md="4">
               <VSelect
                 v-model="form.offline_download.neo_transfer_engine"
-                label="115 云端执行通道"
+                label="执行通道"
                 :items="[
-                  { title: '自动 / Muvyo 代理（免 MP 登 115）', value: 'auto' },
-                  { title: '仅 Muvyo 云盘代理', value: 'mv_cloud' },
-                  { title: 'NEO 原生 115 存储', value: 'neo_storage' },
+                  { title: '自动（Muvyo 代理）', value: 'auto' },
+                  { title: '仅 Muvyo 代理', value: 'mv_cloud' },
+                  { title: 'NEO 原生 115', value: 'neo_storage' },
                 ]"
                 item-title="title"
                 item-value="value"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
-            <VCol cols="12" md="3">
+            <VCol cols="5" md="3">
               <VSelect
                 v-model="form.offline_download.neo_transfer_type"
-                label="云端整理方式"
+                label="整理方式"
                 :items="[
-                  { title: '移动（云端秒移）', value: 'move' },
-                  { title: '复制（保留原件）', value: 'copy' },
+                  { title: '云端移动', value: 'move' },
+                  { title: '云端复制', value: 'copy' },
                 ]"
                 item-title="title"
                 item-value="value"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
           </VRow>
+
+          <button type="button" class="mv-cfg__adv-toggle mt-3" @click="showInboxAdv = !showInboxAdv">
+            <VIcon :icon="showInboxAdv ? 'mdi-chevron-down' : 'mdi-chevron-right'" size="15" />
+            <span>高级整理选项</span>
+          </button>
+
+          <div v-if="showInboxAdv" class="mv-switch-grid mt-2">
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_type_folder"
+              label="兜底按类型分目录"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.trigger_neo_transfer"
+            />
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_category_folder"
+              label="兜底按二级分类"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.trigger_neo_transfer"
+            />
+            <VSwitch
+              v-model="form.offline_download.neo_transfer_scrape"
+              label="中转刮削（仅原生）"
+              color="warning"
+              hide-details
+              density="compact"
+              :disabled="
+                !form.offline_download.trigger_neo_transfer || form.offline_download.neo_transfer_engine !== 'neo_storage'
+              "
+            />
+            <VSwitch
+              v-model="form.offline_download.trigger_strm_after"
+              label="直出 STRM（未整理时）"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="
+                !form.offline_download.enabled ||
+                !form.offline_download.watch_completion ||
+                form.offline_download.trigger_neo_transfer
+              "
+            />
+            <VSwitch
+              v-model="form.offline_download.trigger_scrape_after"
+              label="直出刮削（未整理时）"
+              color="primary"
+              hide-details
+              density="compact"
+              :disabled="
+                !form.offline_download.enabled ||
+                !form.offline_download.watch_completion ||
+                form.offline_download.trigger_neo_transfer
+              "
+            />
+            <VSwitch
+              v-model="form.offline_download.delete_after_upload"
+              label="BT 上传后删本地"
+              color="warning"
+              hide-details
+              density="compact"
+              :disabled="!form.offline_download.enabled"
+            />
+          </div>
         </div>
 
         <div class="mv-cfg__section mv-cfg__section--divided">
-          <div class="mv-cfg__section-title">115 分享链直连转存</div>
-          <div class="mv-cfg__section-desc">支持网页解析选转及消息通道发 115 分享链自动转存</div>
+          <div class="mv-cfg__section-title">115 分享转存</div>
 
-          <div class="mv-switch-grid mt-3">
+          <div class="mv-switch-grid mt-2">
             <VSwitch
               v-model="form.share_transfer.enabled"
-              label="启用分享链转存"
+              label="启用分享转存"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.share_transfer.listen_user_message"
-              label="监听消息通道自动转存"
+              label="消息自动转存"
               color="primary"
               hide-details
               density="compact"
@@ -829,7 +830,7 @@ function submit() {
             />
             <VSwitch
               v-model="form.share_transfer.trigger_strm_after"
-              label="转存完成后自动生成 STRM"
+              label="转存后出 STRM"
               color="primary"
               hide-details
               density="compact"
@@ -841,11 +842,11 @@ function submit() {
             <VCol cols="12" md="8">
               <VTextField
                 v-model="form.share_transfer.default_target_path"
-                label="默认转存网盘目录"
-                placeholder="/media/Inbox"
+                label="默认转存目录"
+                placeholder="/Share"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               >
                 <template #append-inner>
                   <VBtn
@@ -872,52 +873,51 @@ function submit() {
         </div>
       </div>
 
-      <!-- Tab 3: 上传重试与风控 -->
+      <!-- Tab 3: 上传与风控 -->
       <div v-else class="mv-cfg__panel">
         <div class="mv-cfg__section">
-          <div class="mv-cfg__section-title">115 上传失败自动巡检与 CloudGuard 护盾</div>
-          <div class="mv-cfg__section-desc">按冷却策略自动重试失败项，遇 CloudGuard 熔断自动暂停并告警</div>
+          <div class="mv-cfg__section-title">上传重试与护盾</div>
 
-          <div class="mv-switch-grid mt-3">
+          <div class="mv-switch-grid mt-2">
             <VSwitch
               v-model="form.upload_retry.enabled"
-              label="启用定时巡检重试"
+              label="定时巡检重试"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.upload_retry.pause_on_cloud_guard"
-              label="风控熔断时暂停重试"
+              label="风控熔断暂停"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.upload_retry.clear_attempts_before_retry"
-              label="命中锁提示自动清 JSON"
+              label="自动清尝试锁"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
-              v-model="form.upload_retry.force_retry"
-              label="常规重试附加 force"
-              color="warning"
-              hide-details
-              density="compact"
-            />
-            <VSwitch
               v-model="form.upload_retry.notify_on_retry"
-              label="自动重试成功通知"
+              label="重试成功通知"
               color="primary"
               hide-details
               density="compact"
             />
             <VSwitch
               v-model="form.upload_retry.notify_on_manual_required"
-              label="需人工核对首次告警"
+              label="人工核对告警"
               color="primary"
+              hide-details
+              density="compact"
+            />
+            <VSwitch
+              v-model="form.upload_retry.force_retry"
+              label="常规强制重传"
+              color="warning"
               hide-details
               density="compact"
             />
@@ -927,51 +927,60 @@ function submit() {
             <VCol cols="12" md="4">
               <VTextField
                 v-model="form.upload_retry.cron"
-                label="巡检 Cron 表达式"
+                label="巡检 Cron"
                 placeholder="*/15 * * * *"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
             <VCol cols="6" md="4">
               <VTextField
                 v-model.number="form.upload_retry.max_retries"
-                label="单任务最大重试次数"
+                label="最大重试次数"
                 type="number"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
             <VCol cols="6" md="4">
               <VTextField
                 v-model.number="form.upload_retry.cooldown_minutes"
-                label="同任务重试冷却(分)"
+                label="冷却间隔(分)"
                 type="number"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
-            <VCol cols="12" class="mt-2">
+          </VRow>
+
+          <button type="button" class="mv-cfg__adv-toggle mt-3" @click="showRetryAdv = !showRetryAdv">
+            <VIcon :icon="showRetryAdv ? 'mdi-chevron-down' : 'mdi-chevron-right'" size="15" />
+            <span>高级重试规则</span>
+          </button>
+
+          <VRow v-if="showRetryAdv" dense class="mt-2">
+            <VCol cols="12">
               <VTextField
                 v-model="form.upload_retry.attempts_dir"
-                label="115 尝试锁目录"
+                label="尝试锁目录"
                 placeholder="/opt/config/offline115-attempts"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
             <VCol cols="12" class="mt-2">
               <VTextarea
                 v-model="form.upload_retry.skip_keywords_regex"
-                label="跳过自动重试正则（命中标为需人工核对）"
+                label="跳过重试正则"
+                placeholder="风控|空间不足|capacity|quota"
                 rows="2"
                 variant="outlined"
                 density="compact"
-                hide-details="auto"
+                hide-details
               />
             </VCol>
           </VRow>
@@ -1125,11 +1134,31 @@ function submit() {
 .mv-switch-grid {
   display: grid;
   align-items: center;
-  gap: 6px 14px;
-  padding: 10px 12px;
+  gap: 4px 12px;
+  padding: 8px 12px;
   border-radius: 10px;
   background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+}
+
+.mv-cfg__adv-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.mv-cfg__adv-toggle:hover {
+  color: rgb(var(--v-theme-on-surface));
+  background: rgba(var(--v-theme-on-surface), 0.05);
 }
 
 .mv-cfg__test-bar {

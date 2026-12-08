@@ -18,6 +18,8 @@ from app.plugins.mediavaultbridge.engine import (
     extract_info_hash_from_url,
     extract_offline_urls,
     find_cloud_move_source_rule,
+    format_offline_complete_notice,
+    format_offline_failed_notice,
     is_monitor_busy,
     map_mp_path_to_mv,
     match_companion_subtitle_rename,
@@ -368,8 +370,6 @@ def test_p0_api_endpoints_queue_health_browse_and_admin_guard() -> None:
         ],
     }
     fake_client.monitor_skip_delay.return_value = {"ok": True}
-    fake_client.strm_cleanup_execute.return_value = {"deleted": 2}
-    fake_client.strm_play_health_regenerate.return_value = {"queued": 1}
     plugin._build_client = MagicMock(return_value=fake_client)
 
     browse_res = plugin.api_browse_dir(mode="cloud", path="/media", storage="115-default")
@@ -380,14 +380,6 @@ def test_p0_api_endpoints_queue_health_browse_and_admin_guard() -> None:
     q_res = plugin.api_queue_action(payload={"action": "skip_delay", "file_path": "/media/link/a.mkv"})
     assert q_res.success is True
     fake_client.monitor_skip_delay.assert_called_once_with(file_path="/media/link/a.mkv")
-
-    cl_res = plugin.api_strm_cleanup_execute(payload={"items": [{"id": 1}, {"id": 2}]})
-    assert cl_res.success is True
-    fake_client.strm_cleanup_execute.assert_called_once()
-
-    ph_res = plugin.api_strm_play_health_action(payload={"keys": ["k1"], "action": "regenerate"})
-    assert ph_res.success is True
-    fake_client.strm_play_health_regenerate.assert_called_once_with(keys=["k1"])
 
 
 def test_missing_source_file_never_auto_retries() -> None:
@@ -1076,3 +1068,73 @@ def test_external_offline_tasks_filter_by_watch_dir_cid() -> None:
     assert res["skipped_other_dir"] == 2
     assert "hash_other_dir" in res["next_seen"]
     assert "hash_root_dir" in res["next_seen"]
+
+
+def test_format_offline_complete_notice_groups_episodes_and_protects_path() -> None:
+    """单作品多集离线入库通知应合并连续集数、附带海报、反引号包裹路径防 /Season 误高亮，并可被 TG Rich Message 渲染为紧凑卡片。"""
+    from app.modules.telegram.rich import build_rich_message
+
+    media = [
+        {
+            "title": "二十世纪电气目录",
+            "year": "2026",
+            "media_type": "电视剧",
+            "category": "日番",
+            "season": 1,
+            "episode": 6,
+            "size": 826977905,
+            "image": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+            "dest_dir": "/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01",
+            "dest_name": "二十世纪电气目录 - S01E06.mkv",
+            "strm_generated": True,
+        },
+        {
+            "title": "二十世纪电气目录",
+            "year": "2026",
+            "media_type": "电视剧",
+            "category": "日番",
+            "season": 1,
+            "episode": 5,
+            "size": 585548086,
+            "image": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+            "dest_dir": "/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01",
+            "dest_name": "二十世纪电气目录 - S01E05.mkv",
+            "strm_generated": True,
+        },
+        {
+            "title": "二十世纪电气目录",
+            "year": "2026",
+            "media_type": "电视剧",
+            "category": "日番",
+            "season": 1,
+            "episode": 7,
+            "size": 926344428,
+            "image": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+            "dest_dir": "/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01",
+            "dest_name": "二十世纪电气目录 - S01E07.mkv",
+            "strm_generated": True,
+        },
+    ]
+    notice = format_offline_complete_notice(completed_tasks=[], transferred_media=media)
+    assert notice["title"] == "二十世纪电气目录 (2026) 离线入库完成"
+    assert notice["image"] == "https://image.tmdb.org/t/p/w780/backdrop.jpg"
+    assert "分类：电视剧 / 日番" in notice["text"]
+    assert "集数：S01E05–E07（共 3 集）" in notice["text"]
+    assert "STRM：已生成" in notice["text"]
+    assert "目录：/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01" in notice["text"]
+
+    # 验证可被 NEO Telegram Rich Message 编译为 4 列紧凑表格且目录落在 <code> 中（不触发 /Season 命令高亮）
+    rich_payload, _ = build_rich_message(
+        title=notice["title"],
+        text=notice["text"],
+        image_url=notice["image"],
+    )
+    html = rich_payload.get("html") or ""
+    assert "<table" in html
+    assert "<code>/media/Anime/日番/二十世纪电气目录 (2026) {tmdb-153217}/Season 01</code>" in html
+    assert "`/media" not in html
+    assert "https://image.tmdb.org/t/p/w780/backdrop.jpg" in html
+
+    fail_notice = format_offline_failed_notice([{"name": "Demo.mkv", "status_text": "超时"}])
+    assert fail_notice["title"] == "Muvyo 离线下载失败"
+    assert "Demo.mkv" in fail_notice["text"]

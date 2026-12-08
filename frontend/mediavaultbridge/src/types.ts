@@ -154,17 +154,6 @@ export interface ShareBrowseItem {
   ico?: string
 }
 
-export interface DeleteConfirmItem {
-  token: string
-  file_id?: string
-  title?: string
-  name?: string
-  path?: string
-  cloud_path?: string
-  created_at?: string
-  message?: string
-}
-
 export interface MonitorQueueItem {
   id?: string | number
   file_name?: string
@@ -188,42 +177,6 @@ export interface FailedUploadEvent {
   retry_category: 'retryable' | 'clear_lock_retry' | 'manual_confirm'
   retry_reason?: string
   auto_attempts: number
-}
-
-export interface PlayHealthItem {
-  key: string
-  media_name?: string
-  cloud_path?: string
-  storage_slug?: string
-  reason?: string
-  reason_label?: string
-  hint?: string
-  failures?: number
-  last_at?: string
-  last_client?: string
-  strm_paths?: string[]
-}
-
-export interface CleanupInvalidItem {
-  id?: string | number
-  strm_path?: string
-  source_path?: string
-  cloud_path?: string
-  reason?: string
-  storage?: string
-  [key: string]: any
-}
-
-export interface AuditIssueItem {
-  id: string
-  title?: string
-  type?: string
-  severity?: string
-  path?: string
-  strm_path?: string
-  message?: string
-  detail?: string
-  created_at?: string
 }
 
 export interface BrowseDirItem {

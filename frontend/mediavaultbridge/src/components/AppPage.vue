@@ -4,25 +4,21 @@ import CloudInboxPanel from './CloudInboxPanel.vue'
 import Config from './Config.vue'
 import MvDirPickerDialog from './MvDirPickerDialog.vue'
 import {
-  type AuditIssueItem,
   type BridgeLogItem,
-  type CleanupInvalidItem,
   type CloudGuardEventItem,
   type CloudGuardOverview,
-  type DeleteConfirmItem,
   type DriveInstance,
   type FailedUploadEvent,
   type HostToast,
   type MonitorQueueItem,
   type OfflineSummary,
-  type PlayHealthItem,
   type QuickPathPair,
   formatBytes,
   formatNumber,
   formatTimeShort,
 } from '../types'
 
-type ActiveTab = 'overview' | 'cloud_inbox' | 'upload_guard' | 'strm_health' | 'logs'
+type ActiveTab = 'overview' | 'cloud_inbox' | 'upload_guard' | 'logs'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -48,19 +44,11 @@ const guardEventsOpen = ref(false)
 const guardEventsLoading = ref(false)
 const guardEvents = ref<CloudGuardEventItem[]>([])
 
-// STRM 体检、清理与待确认删片
-const cleanupStatus = ref<Record<string, any>>({})
-const playHealthItems = ref<PlayHealthItem[]>([])
-const auditIssues = ref<AuditIssueItem[]>([])
-const deleteConfirms = ref<DeleteConfirmItem[]>([])
-const selectedCleanupIds = ref<string[]>([])
-const selectedPlayHealthKeys = ref<string[]>([])
-const cleanupConfirmDialog = ref(false)
-
 // 日志与设置弹窗
 const logs = ref<BridgeLogItem[]>([])
 const logKeyword = ref('')
 const logCategory = ref('all')
+const logStatus = ref<'all' | 'success' | 'warning' | 'error'>('all')
 const settingsDialog = ref(false)
 
 // 可视化目录选择器
@@ -161,24 +149,6 @@ const queueBadgeCount = computed(() => {
   return q + p + failedEvents.value.length
 })
 
-const invalidCleanupItems = computed<CleanupInvalidItem[]>(() => {
-  const raw = cleanupStatus.value?.invalid_items
-  return Array.isArray(raw) ? raw : []
-})
-
-const strmHealthBadgeCount = computed(() => {
-  const ph = Number(overview.value?.play_health_summary?.total ?? playHealthItems.value.length ?? 0)
-  const inv = Number(
-    cleanupStatus.value?.invalid_count
-      ?? overview.value?.cleanup_scan_status?.invalid_count
-      ?? invalidCleanupItems.value.length
-      ?? 0,
-  )
-  const audit = Number(overview.value?.audit_unresolved_count ?? auditIssues.value.length ?? 0)
-  const delCnt = Number(overview.value?.delete_confirms_count ?? deleteConfirms.value.length ?? 0)
-  return ph + inv + audit + delCnt
-})
-
 const runningJobs = computed(() => {
   const jobs: Array<{ key: string; title: string; detail: string; progress: number | null }> = []
   if (strmGenStatus.value?.running) {
@@ -187,16 +157,6 @@ const runningJobs = computed(() => {
       key: 'strm_gen',
       title: 'STRM 生成进行中',
       detail: `已处理 ${formatNumber(strmGenStatus.value.processed)} / ${formatNumber(strmGenStatus.value.total || strmGenStatus.value.total_files)} · 新增 ${formatNumber(strmGenStatus.value.created ?? strmGenStatus.value.strm_created)}`,
-      progress: p > 0 ? Math.min(100, p) : null,
-    })
-  }
-  const cl = cleanupStatus.value?.running ? cleanupStatus.value : overview.value?.cleanup_scan_status
-  if (cl?.running) {
-    const p = Number(cl.progress || 0)
-    jobs.push({
-      key: 'cleanup_scan',
-      title: '失效 STRM 清理扫描中',
-      detail: `已扫描 ${formatNumber(cl.scanned ?? cl.total_scanned)} / ${formatNumber(cl.total)} · 发现失效 ${formatNumber(cl.invalid_count ?? cl.invalid)}`,
       progress: p > 0 ? Math.min(100, p) : null,
     })
   }
@@ -247,9 +207,26 @@ const manualConfirmEvents = computed(() =>
   failedEvents.value.filter(ev => ev.retry_category === 'manual_confirm'),
 )
 
+const logCounts = computed(() => {
+  let warn = 0
+  let err = 0
+  for (const item of logs.value) {
+    if (item.status === 'warning') warn += 1
+    else if (item.status === 'error') err += 1
+  }
+  return { total: logs.value.length, warn, err }
+})
+
 const filteredLogs = computed(() => {
   const kw = logKeyword.value.trim().toLowerCase()
   return logs.value.filter(item => {
+    if (logStatus.value !== 'all') {
+      if (logStatus.value === 'success') {
+        if (item.status !== 'success' && item.status !== 'info') return false
+      } else if (item.status !== logStatus.value) {
+        return false
+      }
+    }
     if (logCategory.value !== 'all' && item.category !== logCategory.value) return false
     if (!kw) return true
     return (
@@ -260,6 +237,76 @@ const filteredLogs = computed(() => {
   })
 })
 
+interface ParsedLogSegment {
+  kind: 'transfer' | 'kv' | 'text'
+  label?: string
+  value: string
+  extra?: string
+  mono?: boolean
+}
+
+function parseLogDetail(raw?: string): ParsedLogSegment[] {
+  const text = String(raw || '').trim()
+  if (!text) return []
+  const parts = text.split(/[；;]\s*/).map(s => s.trim()).filter(Boolean)
+  const segments: ParsedLogSegment[] = []
+  for (const part of parts) {
+    const arrowMatch = part.match(/^源=(.+?)\s*->\s*目标=(.+)$/)
+    if (arrowMatch) {
+      segments.push({ kind: 'transfer', value: arrowMatch[1].trim(), extra: arrowMatch[2].trim(), mono: true })
+      continue
+    }
+    const kvMatch = part.match(/^([\u4e00-\u9fa5A-Za-z0-9_]{1,10})=(.+)$/)
+    if (kvMatch) {
+      const k = kvMatch[1].trim()
+      const v = kvMatch[2].trim()
+      segments.push({
+        kind: 'kv',
+        label: k,
+        value: v,
+        mono: v.startsWith('/') || k === 'storage' || k === 'event_ids' || k.includes('path'),
+      })
+      continue
+    }
+    segments.push({ kind: 'text', value: part, mono: part.startsWith('/') })
+  }
+  return segments
+}
+
+function logStatusLabel(status: string): string {
+  const map: Record<string, string> = {
+    success: '成功',
+    info: '提示',
+    warning: '警告',
+    error: '失败',
+  }
+  return map[status] || status || '记录'
+}
+
+function logStatusColor(status: string): string {
+  if (status === 'error') return 'error'
+  if (status === 'warning') return 'warning'
+  if (status === 'info') return 'info'
+  return 'success'
+}
+
+function formatLogTime(raw?: string): string {
+  const s = String(raw || '').trim()
+  if (!s) return '-'
+  // 2026-12-08 19:59:12 -> 12-08 19:59:12
+  return s.length >= 19 && s[4] === '-' ? s.slice(5, 19) : s
+}
+
+async function copyLogDetail(item: BridgeLogItem) {
+  const content = [item.time, logCategoryLabel(item.category), item.summary, item.detail].filter(Boolean).join('\n')
+  try {
+    await navigator.clipboard.writeText(content)
+    notify('已复制日志内容', 'success')
+  } catch {
+    notify('复制失败', 'warning')
+  }
+}
+
 // ── 实时运行态自动轮询（仅在有运行中任务时激活，空闲零开销） ────────────────────
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -268,9 +315,7 @@ function syncPolling() {
   if (needPoll && !pollTimer) {
     pollTimer = setInterval(async () => {
       await loadOverview(true)
-      if (activeTab.value === 'strm_health') {
-        await loadStrmHealth(true)
-      } else if (activeTab.value === 'upload_guard') {
+      if (activeTab.value === 'upload_guard') {
         await loadQueue(true)
       }
     }, 3500)
@@ -288,8 +333,6 @@ watch(
 watch(activeTab, tab => {
   if (tab === 'upload_guard') {
     Promise.all([loadQueue(true), loadFailedUploads(true)])
-  } else if (tab === 'strm_health') {
-    loadStrmHealth(true)
   } else if (tab === 'logs') {
     loadLogs()
   }
@@ -377,9 +420,6 @@ async function loadOverview(silent = false) {
     const res: any = await props.api.get(`plugin/${props.pluginId}/overview`)
     if (res?.success && res.data) {
       overview.value = res.data
-      if (res.data.cleanup_scan_status) {
-        cleanupStatus.value = res.data.cleanup_scan_status
-      }
       if (res.data.config) {
         config.value = res.data.config
         if (!quickForm.source_dir && !quickForm.target_dir) {
@@ -426,28 +466,6 @@ async function loadFailedUploads(silent = false) {
     }
   } catch (err: any) {
     if (!silent) notify(err?.message || '获取失败上传任务失败', 'error')
-  } finally {
-    if (!silent) loading.value = false
-  }
-}
-
-async function loadStrmHealth(silent = false) {
-  if (!props.api?.get || !isConfigured.value) return
-  if (!silent) loading.value = true
-  try {
-    const res: any = await props.api.get(`plugin/${props.pluginId}/strm/health`)
-    if (res?.success && res.data) {
-      cleanupStatus.value = res.data.cleanup || {}
-      playHealthItems.value = Array.isArray(res.data.play_health?.items) ? res.data.play_health.items : []
-      auditIssues.value = Array.isArray(res.data.audit_issues) ? res.data.audit_issues : []
-      deleteConfirms.value = Array.isArray(res.data.delete_confirms) ? res.data.delete_confirms : []
-      if (res.data.strm_gen_status) {
-        overview.value = { ...overview.value, strm_gen_status: res.data.strm_gen_status }
-      }
-      syncPolling()
-    }
-  } catch (err: any) {
-    if (!silent) notify(err?.message || '获取 STRM 体检数据失败', 'error')
   } finally {
     if (!silent) loading.value = false
   }
@@ -500,31 +518,10 @@ async function resumeCloudGuard(slug?: string) {
   }
 }
 
-async function handleDeleteConfirm(item: DeleteConfirmItem, action: 'confirm' | 'reject') {
-  actionBusy.value = `del_confirm_${action}_${item.token}`
-  try {
-    const res: any = await props.api.post(`plugin/${props.pluginId}/webhook/delete-confirm`, {
-      token: item.token,
-      file_id: item.file_id || '',
-      action,
-    })
-    if (res?.success) {
-      notify(res.message || '操作已执行', 'success')
-      await Promise.all([loadStrmHealth(true), loadOverview(true), loadLogs()])
-    } else {
-      notify(res?.message || '处理失败', 'error')
-    }
-  } catch (err: any) {
-    notify(err?.message || '请求异常', 'error')
-  } finally {
-    actionBusy.value = ''
-  }
-}
-
 async function refreshAll() {
   await loadOverview(false)
   if (!isConfigured.value) return
-  const tasks: Promise<any>[] = [loadQueue(true), loadFailedUploads(true), loadStrmHealth(true), loadLogs()]
+  const tasks: Promise<any>[] = [loadQueue(true), loadFailedUploads(true), loadLogs()]
   if (inboxRef.value) tasks.push(inboxRef.value.refresh())
   await Promise.all(tasks)
 }
@@ -595,93 +592,6 @@ async function retryAllSafe(clearAttempts = false) {
   }
 }
 
-// ── STRM 体检与清理闭环操作 ───────────────────────────────────────────────────
-
-function cleanupItemKey(item: CleanupInvalidItem, idx: number): string {
-  return String(item.id ?? item.strm_path ?? idx)
-}
-
-function toggleAllCleanup() {
-  if (selectedCleanupIds.value.length === invalidCleanupItems.value.length) {
-    selectedCleanupIds.value = []
-  } else {
-    selectedCleanupIds.value = invalidCleanupItems.value.map((it, idx) => cleanupItemKey(it, idx))
-  }
-}
-
-async function executeSelectedCleanup() {
-  const chosen = invalidCleanupItems.value.filter((it, idx) =>
-    selectedCleanupIds.value.includes(cleanupItemKey(it, idx)),
-  )
-  if (!chosen.length) {
-    notify('请先勾选需要清理的失效 STRM 项', 'warning')
-    return
-  }
-  actionBusy.value = 'cleanup_execute'
-  try {
-    const res: any = await props.api.post(`plugin/${props.pluginId}/strm/cleanup/execute`, { items: chosen })
-    if (res?.success) {
-      notify(res.message || '已提交清理任务', 'success')
-      cleanupConfirmDialog.value = false
-      selectedCleanupIds.value = []
-      await Promise.all([loadStrmHealth(true), loadOverview(true), loadLogs()])
-    } else {
-      notify(res?.message || '执行清理失败', 'error')
-    }
-  } catch (err: any) {
-    notify(err?.message || '执行清理异常', 'error')
-  } finally {
-    actionBusy.value = ''
-  }
-}
-
-function toggleAllPlayHealth() {
-  if (selectedPlayHealthKeys.value.length === playHealthItems.value.length) {
-    selectedPlayHealthKeys.value = []
-  } else {
-    selectedPlayHealthKeys.value = playHealthItems.value.map(it => it.key)
-  }
-}
-
-async function runPlayHealthAction(keys: string[], action: 'regenerate' | 'handle' | 'ignore') {
-  if (!keys.length) {
-    notify('请先选择至少一条播放异常项', 'warning')
-    return
-  }
-  actionBusy.value = `ph_${action}_${keys.length === 1 ? keys[0] : 'batch'}`
-  try {
-    const res: any = await props.api.post(`plugin/${props.pluginId}/strm/play-health/action`, { keys, action })
-    if (res?.success) {
-      notify(res.message || '操作成功', 'success')
-      selectedPlayHealthKeys.value = selectedPlayHealthKeys.value.filter(k => !keys.includes(k))
-      await Promise.all([loadStrmHealth(true), loadOverview(true), loadLogs()])
-    } else {
-      notify(res?.message || '操作失败', 'error')
-    }
-  } catch (err: any) {
-    notify(err?.message || '操作请求异常', 'error')
-  } finally {
-    actionBusy.value = ''
-  }
-}
-
-async function resolveAuditIssue(id: string) {
-  actionBusy.value = `audit_${id}`
-  try {
-    const res: any = await props.api.post(`plugin/${props.pluginId}/strm/audit/resolve`, { id })
-    if (res?.success) {
-      notify('审计问题已标记为已解决', 'success')
-      await Promise.all([loadStrmHealth(true), loadOverview(true), loadLogs()])
-    } else {
-      notify(res?.message || '标记失败', 'error')
-    }
-  } catch (err: any) {
-    notify(err?.message || '标记异常', 'error')
-  } finally {
-    actionBusy.value = ''
-  }
-}
-
 // ── 运维动作与跨 Tab 联动 ────────────────────────────────────────────────────
 
 function resolveStrmDirForCloud(cloudDir: string): string {
@@ -728,9 +638,6 @@ async function triggerAction(action: string, extra: Record<string, any> = {}) {
     if (res?.success) {
       notify(res.message || '操作已触发', 'success')
       await Promise.all([loadOverview(true), loadLogs()])
-      if (action === 'cleanup_scan' || action === 'strm_audit_scan') {
-        await loadStrmHealth(true)
-      }
     } else {
       notify(res?.message || '操作失败', 'error')
     }
@@ -776,12 +683,6 @@ function logCategoryLabel(cat: string): string {
     upload_retry: '上传重试',
     cloud_guard: '风控护盾',
     queue_action: '队列控制',
-    transfer_hook: '入库联动',
-    webhook_delete: '删片确认',
-    delete_hook: '删片确认',
-    strm_cleanup: 'STRM清理',
-    strm_health: 'STRM体检',
-    strm_audit: 'STRM审计',
     manual_action: '手动运维',
   }
   return map[cat] || cat
@@ -818,7 +719,7 @@ onBeforeUnmount(() => {
               风控告警
             </VChip>
           </div>
-          <div class="mv-subtitle">115 离线转存 · 上传护盾 · STRM 运维</div>
+          <div class="mv-subtitle">115 离线整理 · 上传护盾 · STRM 联动</div>
         </div>
       </div>
 
@@ -832,7 +733,7 @@ onBeforeUnmount(() => {
           target="_blank"
           rel="noopener noreferrer"
         >
-          打开 MV
+          打开 Muvyo
         </VBtn>
         <VBtn size="small" variant="text" prepend-icon="mdi-refresh" :loading="loading" @click="refreshAll">
           刷新
@@ -873,7 +774,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
-      <!-- 5 段高内聚凹槽导航 -->
+      <!-- 4 段高内聚凹槽导航 -->
       <div class="mv-pills" role="tablist">
         <button
           type="button"
@@ -909,20 +810,6 @@ onBeforeUnmount(() => {
           <VIcon icon="mdi-shield-check-outline" size="15" />
           上传与护盾
           <span v-if="queueBadgeCount" class="mv-pill__badge">{{ queueBadgeCount }}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'strm_health'"
-          class="mv-pill"
-          :class="{ 'is-active': activeTab === 'strm_health' }"
-          @click="activeTab = 'strm_health'"
-        >
-          <VIcon icon="mdi-pulse" size="15" />
-          STRM 体检
-          <span v-if="strmHealthBadgeCount" class="mv-pill__badge mv-pill__badge--warn">
-            {{ strmHealthBadgeCount }}
-          </span>
         </button>
         <button
           type="button"
@@ -1010,20 +897,16 @@ onBeforeUnmount(() => {
           </VCol>
 
           <VCol cols="12" sm="6" md="3">
-            <div class="mv-card mv-stat-card mv-stat-card--clickable" @click="activeTab = 'strm_health'">
+            <div class="mv-card mv-stat-card">
               <div class="mv-stat-card__head">
-                <span class="mv-card__label">STRM 索引与健康</span>
+                <span class="mv-card__label">STRM 索引总数</span>
                 <span class="mv-icon-badge mv-icon-badge--sm mv-icon-badge--info">
-                  <VIcon icon="mdi-pulse" size="14" />
+                  <VIcon icon="mdi-folder-sync-outline" size="14" />
                 </span>
               </div>
               <div class="mv-card__value mv-tabular">{{ formatNumber(strmStats.total) }}</div>
               <div class="mv-card__meta mv-tabular">
-                播放异常
-                <strong :class="(overview.play_health_summary?.total || 0) > 0 ? 'text-warning' : 'text-success'">
-                  {{ overview.play_health_summary?.total ?? 0 }}
-                </strong>
-                · 待清失效 {{ cleanupStatus.invalid_count ?? 0 }}
+                规则 {{ allPathPairs.length }} 条 · {{ strmGenStatus.running ? '生成中' : '空闲' }}
               </div>
             </div>
           </VCol>
@@ -1180,27 +1063,6 @@ onBeforeUnmount(() => {
               <div class="mv-tile__body">
                 <div class="mv-tile__title">{{ actionBusy === 'scrape' ? '刮削中...' : '目录刮削' }}</div>
                 <div class="mv-tile__desc">补齐 STRM 目录元数据与图片</div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              class="mv-tile"
-              :disabled="actionBusy === 'cleanup_scan'"
-              @click="
-                triggerAction('cleanup_scan', {
-                  source_dir: quickForm.source_dir,
-                  target_dir: quickForm.target_dir,
-                  storage: quickForm.storage,
-                })
-              "
-            >
-              <div class="mv-tile__icon mv-icon-badge mv-icon-badge--warning">
-                <VIcon icon="mdi-broom" size="17" />
-              </div>
-              <div class="mv-tile__body">
-                <div class="mv-tile__title">{{ actionBusy === 'cleanup_scan' ? '扫描中...' : '失效 STRM 扫描' }}</div>
-                <div class="mv-tile__desc">扫描后在「STRM 体检」复核清理</div>
               </div>
             </button>
 
@@ -1557,315 +1419,51 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- ══════════════ Tab 4: STRM 体检 ══════════════ -->
-      <template v-else-if="activeTab === 'strm_health'">
-        <!-- Emby Webhook 待确认删片（仅存在时露出） -->
-        <div v-if="deleteConfirms.length" class="mv-table-card mb-3">
-          <div class="mv-table-head">
-            <div>
-              <div class="mv-section-title">
-                Emby 待确认删片
-                <VChip size="x-small" variant="tonal" color="error" class="ml-1">
-                  {{ deleteConfirms.length }}
-                </VChip>
-              </div>
-              <div class="mv-subtitle">来自 Muvyo Webhook 的删片二次确认队列</div>
-            </div>
-          </div>
-          <div class="pa-3">
-            <div class="mv-list-group">
-              <div v-for="item in deleteConfirms" :key="item.token" class="mv-health-row">
-                <div class="min-w-0 flex-grow-1">
-                  <div class="font-weight-medium text-body-2">{{ item.title || item.name || item.path || item.token }}</div>
-                  <div v-if="item.cloud_path || item.path" class="text-caption text-medium-emphasis mv-mono mt-1">
-                    {{ item.cloud_path || item.path }}
-                  </div>
-                </div>
-                <div class="d-flex align-center ga-1 flex-shrink-0">
-                  <VBtn
-                    size="x-small"
-                    variant="tonal"
-                    color="error"
-                    :loading="actionBusy === `del_confirm_confirm_${item.token}`"
-                    @click="handleDeleteConfirm(item, 'confirm')"
-                  >
-                    确认删片
-                  </VBtn>
-                  <VBtn
-                    size="x-small"
-                    variant="text"
-                    :loading="actionBusy === `del_confirm_reject_${item.token}`"
-                    @click="handleDeleteConfirm(item, 'reject')"
-                  >
-                    拒绝
-                  </VBtn>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 区块 A: 播放健康异常 -->
-        <div class="mv-table-card mb-3">
-          <div class="mv-table-head">
-            <div>
-              <div class="mv-section-title">
-                STRM 播放健康异常（近 7 天）
-                <VChip v-if="playHealthItems.length" size="x-small" variant="tonal" color="warning" class="ml-1">
-                  {{ playHealthItems.length }} 项
-                </VChip>
-              </div>
-              <div class="mv-subtitle">播放失败或路径失效的 STRM，支持勾选一键重建</div>
-            </div>
-            <div class="d-flex flex-wrap ga-2">
-              <VBtn v-if="playHealthItems.length" size="small" variant="text" @click="toggleAllPlayHealth">
-                {{ selectedPlayHealthKeys.length === playHealthItems.length ? '取消全选' : '全选' }}
-              </VBtn>
-              <VBtn
-                size="small"
-                variant="tonal"
-                :disabled="!selectedPlayHealthKeys.length"
-                :loading="actionBusy === 'ph_ignore_batch'"
-                @click="runPlayHealthAction(selectedPlayHealthKeys, 'ignore')"
-              >
-                批量忽略
-              </VBtn>
-              <VBtn
-                size="small"
-                variant="flat"
-                color="primary"
-                prepend-icon="mdi-restore"
-                :disabled="!selectedPlayHealthKeys.length"
-                :loading="actionBusy === 'ph_regenerate_batch'"
-                @click="runPlayHealthAction(selectedPlayHealthKeys, 'regenerate')"
-              >
-                批量重建 ({{ selectedPlayHealthKeys.length }})
-              </VBtn>
-            </div>
-          </div>
-
-          <div v-if="!playHealthItems.length" class="mv-empty-box">
-            <VIcon icon="mdi-check-circle" size="28" color="success" />
-            <div>近期无 STRM 播放健康异常</div>
-          </div>
-
-          <div v-else class="pa-3">
-            <div class="mv-list-group">
-              <div v-for="item in playHealthItems" :key="item.key" class="mv-health-row">
-                <div class="d-flex align-start ga-2 min-w-0 flex-grow-1">
-                  <VCheckboxBtn
-                    :model-value="selectedPlayHealthKeys.includes(item.key)"
-                    density="compact"
-                    color="primary"
-                    @update:model-value="
-                      val => {
-                        if (val) selectedPlayHealthKeys = [...selectedPlayHealthKeys, item.key]
-                        else selectedPlayHealthKeys = selectedPlayHealthKeys.filter(k => k !== item.key)
-                      }
-                    "
-                  />
-                  <div class="min-w-0 flex-grow-1">
-                    <div class="d-flex align-center flex-wrap ga-2">
-                      <span class="font-weight-medium text-body-2">{{ item.media_name || item.key }}</span>
-                      <VChip size="x-small" variant="tonal" color="warning">
-                        {{ item.reason_label || item.reason || '播放异常' }}
-                      </VChip>
-                      <span class="text-caption text-medium-emphasis mv-tabular">
-                        失败 {{ item.failures ?? 1 }} 次 · {{ item.last_client || '-' }}
-                      </span>
-                    </div>
-                    <div v-if="item.cloud_path" class="text-caption text-medium-emphasis mv-mono mt-1">
-                      云盘：{{ item.cloud_path }}
-                    </div>
-                    <div v-if="item.hint" class="text-caption text-medium-emphasis mt-1">
-                      {{ item.hint }}
-                    </div>
-                  </div>
-                </div>
-                <div class="d-flex align-center ga-1 flex-shrink-0">
-                  <VBtn
-                    size="x-small"
-                    variant="tonal"
-                    color="primary"
-                    :loading="actionBusy === `ph_regenerate_${item.key}`"
-                    @click="runPlayHealthAction([item.key], 'regenerate')"
-                  >
-                    重建
-                  </VBtn>
-                  <VBtn
-                    size="x-small"
-                    variant="text"
-                    :loading="actionBusy === `ph_handle_${item.key}`"
-                    @click="runPlayHealthAction([item.key], 'handle')"
-                  >
-                    已处理
-                  </VBtn>
-                  <VBtn size="x-small" variant="text" @click="runPlayHealthAction([item.key], 'ignore')">
-                    忽略
-                  </VBtn>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 区块 B: 失效 STRM 清理闭环 -->
-        <div class="mv-table-card mb-3">
-          <div class="mv-table-head">
-            <div>
-              <div class="mv-section-title">
-                失效 STRM 扫描与清理
-                <VChip v-if="invalidCleanupItems.length" size="x-small" variant="tonal" color="error" class="ml-1">
-                  待清理 {{ invalidCleanupItems.length }}
-                </VChip>
-              </div>
-              <div class="mv-subtitle">
-                {{
-                  cleanupStatus.running
-                    ? '正在扫描比对失效 STRM...'
-                    : cleanupStatus.finished_at
-                      ? `上次扫描 ${cleanupStatus.finished_at} · 已扫 ${formatNumber(cleanupStatus.scanned ?? cleanupStatus.total_scanned)} 项`
-                      : '先触发扫描，复核后再勾选清理'
-                }}
-              </div>
-            </div>
-            <div class="d-flex flex-wrap ga-2">
-              <VBtn
-                size="small"
-                variant="tonal"
-                prepend-icon="mdi-broom"
-                :loading="actionBusy === 'cleanup_scan' || Boolean(cleanupStatus.running)"
-                @click="
-                  triggerAction('cleanup_scan', {
-                    source_dir: quickForm.source_dir,
-                    target_dir: quickForm.target_dir,
-                    storage: quickForm.storage,
-                  })
-                "
-              >
-                触发扫描
-              </VBtn>
-              <VBtn v-if="invalidCleanupItems.length" size="small" variant="text" @click="toggleAllCleanup">
-                {{ selectedCleanupIds.length === invalidCleanupItems.length ? '取消全选' : '全选' }}
-              </VBtn>
-              <VBtn
-                v-if="invalidCleanupItems.length"
-                size="small"
-                variant="flat"
-                color="error"
-                prepend-icon="mdi-delete-outline"
-                :disabled="!selectedCleanupIds.length"
-                @click="cleanupConfirmDialog = true"
-              >
-                清理选中 ({{ selectedCleanupIds.length }})
-              </VBtn>
-            </div>
-          </div>
-
-          <div v-if="!invalidCleanupItems.length" class="mv-empty-box">
-            <VIcon icon="mdi-playlist-check" size="26" color="success" />
-            <div>当前无待清理的失效 STRM 项</div>
-          </div>
-
-          <div v-else class="pa-3">
-            <div class="mv-list-group">
-              <div
-                v-for="(item, idx) in invalidCleanupItems.slice(0, 100)"
-                :key="cleanupItemKey(item, idx)"
-                class="mv-health-row"
-              >
-                <div class="d-flex align-start ga-2 min-w-0 flex-grow-1">
-                  <VCheckboxBtn
-                    :model-value="selectedCleanupIds.includes(cleanupItemKey(item, idx))"
-                    density="compact"
-                    color="error"
-                    @update:model-value="
-                      val => {
-                        const k = cleanupItemKey(item, idx)
-                        if (val) selectedCleanupIds = [...selectedCleanupIds, k]
-                        else selectedCleanupIds = selectedCleanupIds.filter(x => x !== k)
-                      }
-                    "
-                  />
-                  <div class="min-w-0 flex-grow-1">
-                    <div class="text-body-2 font-weight-medium mv-mono">{{ item.strm_path || item.source_path || '-' }}</div>
-                    <div class="text-caption text-medium-emphasis">
-                      {{ item.reason || '云盘源文件不存在' }}
-                      <span v-if="item.cloud_path || item.source_path" class="mv-mono ml-2">
-                        ({{ item.cloud_path || item.source_path }})
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div v-if="invalidCleanupItems.length > 100" class="text-caption text-medium-emphasis text-center pt-2">
-              仅预览前 100 条（共 {{ invalidCleanupItems.length }} 条），全选将包含全部条目
-            </div>
-          </div>
-        </div>
-
-        <!-- 区块 C: STRM 健康审计问题 -->
-        <div class="mv-table-card">
-          <div class="mv-table-head">
-            <div>
-              <div class="mv-section-title">
-                STRM 健康审计问题
-                <VChip v-if="auditIssues.length" size="x-small" variant="tonal" color="warning" class="ml-1">
-                  {{ auditIssues.length }}
-                </VChip>
-              </div>
-              <div class="mv-subtitle">排查重复、空内容或模板异常的 STRM 文件</div>
-            </div>
-            <VBtn
-              size="small"
-              variant="tonal"
-              prepend-icon="mdi-pulse"
-              :loading="actionBusy === 'strm_audit_scan'"
-              @click="triggerAction('strm_audit_scan')"
-            >
-              立即审计扫描
-            </VBtn>
-          </div>
-
-          <div v-if="!auditIssues.length" class="mv-empty-box">
-            <VIcon icon="mdi-check-circle-outline" size="26" color="success" />
-            <div>当前无未解决的 STRM 审计问题</div>
-          </div>
-
-          <div v-else class="pa-3">
-            <div class="mv-list-group">
-              <div v-for="issue in auditIssues" :key="issue.id" class="mv-health-row">
-                <div class="min-w-0 flex-grow-1">
-                  <div class="d-flex align-center ga-2">
-                    <span class="font-weight-medium text-body-2">{{ issue.title || issue.type || '审计异常' }}</span>
-                    <VChip v-if="issue.severity" size="x-small" variant="tonal" color="warning">{{ issue.severity }}</VChip>
-                  </div>
-                  <div class="text-caption text-medium-emphasis mv-mono mt-1">
-                    {{ issue.strm_path || issue.path || issue.message || issue.detail || '-' }}
-                  </div>
-                </div>
-                <VBtn
-                  size="x-small"
-                  variant="tonal"
-                  color="success"
-                  :loading="actionBusy === `audit_${issue.id}`"
-                  @click="resolveAuditIssue(issue.id)"
-                >
-                  标记已解决
-                </VBtn>
-              </div>
-            </div>
-          </div>
-        </div>
-      </template>
-
-      <!-- ══════════════ Tab 5: 联动日志 ══════════════ -->
+      <!-- ══════════════ Tab 4: 联动日志 ══════════════ -->
       <template v-else>
         <div class="mv-table-card">
           <div class="mv-table-head">
-            <div class="mv-section-title">联动执行日志</div>
+            <div class="d-flex align-center ga-2">
+              <div class="mv-section-title">联动日志</div>
+              <VChip size="x-small" variant="tonal" class="mv-tabular">{{ filteredLogs.length }} / {{ logCounts.total }}</VChip>
+            </div>
             <div class="d-flex flex-wrap ga-2 align-center">
+              <div class="mv-log-filter" role="tablist">
+                <button
+                  type="button"
+                  class="mv-log-filter__btn"
+                  :class="{ 'is-active': logStatus === 'all' }"
+                  @click="logStatus = 'all'"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  class="mv-log-filter__btn"
+                  :class="{ 'is-active': logStatus === 'success' }"
+                  @click="logStatus = 'success'"
+                >
+                  成功
+                </button>
+                <button
+                  type="button"
+                  class="mv-log-filter__btn"
+                  :class="{ 'is-active': logStatus === 'warning' }"
+                  @click="logStatus = 'warning'"
+                >
+                  警告
+                  <span v-if="logCounts.warn" class="mv-log-filter__cnt mv-log-filter__cnt--warn">{{ logCounts.warn }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="mv-log-filter__btn"
+                  :class="{ 'is-active': logStatus === 'error' }"
+                  @click="logStatus = 'error'"
+                >
+                  失败
+                  <span v-if="logCounts.err" class="mv-log-filter__cnt mv-log-filter__cnt--err">{{ logCounts.err }}</span>
+                </button>
+              </div>
               <VSelect
                 v-model="logCategory"
                 :items="[
@@ -1874,7 +1472,7 @@ onBeforeUnmount(() => {
                   { title: '分享转存', value: 'share_transfer' },
                   { title: '上传重试', value: 'upload_retry' },
                   { title: '风控护盾', value: 'cloud_guard' },
-                  { title: 'STRM体检/清理', value: 'strm_health' },
+                  { title: '队列控制', value: 'queue_action' },
                   { title: '手动运维', value: 'manual_action' },
                 ]"
                 item-title="title"
@@ -1882,18 +1480,26 @@ onBeforeUnmount(() => {
                 variant="outlined"
                 density="compact"
                 hide-details
-                style="width: 145px"
+                style="width: 124px"
               />
               <VTextField
                 v-model="logKeyword"
-                placeholder="过滤关键词"
+                placeholder="搜索摘要或路径"
                 prepend-inner-icon="mdi-magnify"
                 variant="outlined"
                 density="compact"
                 hide-details
-                style="width: 190px"
+                style="width: 176px"
               />
-              <VBtn size="small" variant="text" color="error" prepend-icon="mdi-delete-outline" @click="clearLogs">
+              <VBtn size="small" variant="text" icon="mdi-refresh" title="刷新日志" @click="loadLogs" />
+              <VBtn
+                size="small"
+                variant="text"
+                color="error"
+                prepend-icon="mdi-delete-outline"
+                :disabled="!logs.length"
+                @click="clearLogs"
+              >
                 清空
               </VBtn>
             </div>
@@ -1901,60 +1507,62 @@ onBeforeUnmount(() => {
 
           <div v-if="!filteredLogs.length" class="mv-empty-box">
             <VIcon icon="mdi-history" size="26" />
-            <div>暂无联动日志</div>
+            <div>{{ logs.length ? '没有匹配的日志记录' : '暂无联动日志' }}</div>
           </div>
-          <template v-else>
-            <div class="mv-desktop-only">
-              <VTable density="comfortable">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>分类</th>
-                    <th>状态</th>
-                    <th>摘要</th>
-                    <th>详情</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="item in filteredLogs" :key="item.id">
-                    <td class="text-no-wrap mv-tabular">{{ item.time }}</td>
-                    <td class="text-no-wrap">{{ logCategoryLabel(item.category) }}</td>
-                    <td class="text-no-wrap">
-                      <VChip
-                        size="x-small"
-                        variant="tonal"
-                        :color="item.status === 'error' ? 'error' : item.status === 'warning' ? 'warning' : 'success'"
-                      >
-                        {{ item.status }}
-                      </VChip>
-                    </td>
-                    <td>{{ item.summary }}</td>
-                    <td class="mv-err-cell">{{ item.detail || '-' }}</td>
-                  </tr>
-                </tbody>
-              </VTable>
-            </div>
-            <div class="mv-mobile-only pa-3">
-              <div class="mv-list-group">
-                <div v-for="item in filteredLogs" :key="item.id" class="mv-list-row">
-                  <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                    <span class="text-caption text-medium-emphasis mv-tabular">
-                      {{ item.time }} · {{ logCategoryLabel(item.category) }}
-                    </span>
-                    <VChip
-                      size="x-small"
-                      variant="tonal"
-                      :color="item.status === 'error' ? 'error' : item.status === 'warning' ? 'warning' : 'success'"
-                    >
-                      {{ item.status }}
-                    </VChip>
+
+          <div v-else class="mv-log-stream">
+            <div
+              v-for="item in filteredLogs"
+              :key="item.id"
+              class="mv-log-item"
+              :class="`mv-log-item--${logStatusColor(item.status)}`"
+            >
+              <div class="mv-log-item__meta">
+                <VChip
+                  size="x-small"
+                  variant="tonal"
+                  :color="logStatusColor(item.status)"
+                  class="flex-shrink-0"
+                >
+                  {{ logStatusLabel(item.status) }}
+                </VChip>
+                <span class="mv-log-item__cat">{{ logCategoryLabel(item.category) }}</span>
+                <span class="mv-log-item__time mv-tabular" :title="item.time">{{ formatLogTime(item.time) }}</span>
+                <button
+                  type="button"
+                  class="mv-log-item__copy"
+                  title="复制日志"
+                  @click="copyLogDetail(item)"
+                >
+                  <VIcon icon="mdi-content-copy" size="13" />
+                </button>
+              </div>
+
+              <div class="mv-log-item__summary">{{ item.summary }}</div>
+
+              <div v-if="item.detail" class="mv-log-item__detail">
+                <template v-for="(seg, sIdx) in parseLogDetail(item.detail)" :key="sIdx">
+                  <div v-if="seg.kind === 'transfer'" class="mv-log-transfer">
+                    <div class="mv-log-transfer__row">
+                      <span class="mv-log-tag">源</span>
+                      <span class="mv-mono">{{ seg.value }}</span>
+                    </div>
+                    <div class="mv-log-transfer__row">
+                      <span class="mv-log-tag mv-log-tag--dest">至</span>
+                      <span class="mv-mono">{{ seg.extra }}</span>
+                    </div>
                   </div>
-                  <div class="text-body-2 font-weight-medium">{{ item.summary }}</div>
-                  <div v-if="item.detail" class="text-caption text-medium-emphasis mt-1">{{ item.detail }}</div>
-                </div>
+                  <div v-else-if="seg.kind === 'kv'" class="mv-log-kv">
+                    <span class="mv-log-tag">{{ seg.label }}</span>
+                    <span :class="{ 'mv-mono': seg.mono }">{{ seg.value }}</span>
+                  </div>
+                  <div v-else class="mv-log-text" :class="{ 'mv-mono': seg.mono }">
+                    {{ seg.value }}
+                  </div>
+                </template>
               </div>
             </div>
-          </template>
+          </div>
         </div>
       </template>
     </template>
@@ -2014,36 +1622,6 @@ onBeforeUnmount(() => {
               @click="runQueueAction('clear')"
             >
               确认清空
-            </VBtn>
-          </div>
-        </VCardText>
-      </VCard>
-    </VDialog>
-
-    <!-- 失效 STRM 清理二次确认弹窗 -->
-    <VDialog v-model="cleanupConfirmDialog" max-width="460">
-      <VCard class="mv-dialog">
-        <div class="mv-dialog__header">
-          <div class="d-flex align-center ga-2">
-            <VIcon icon="mdi-alert-circle-outline" size="18" color="error" />
-            <span class="font-weight-semibold">确认清理失效 STRM</span>
-          </div>
-          <VBtn icon="mdi-close" size="small" variant="text" @click="cleanupConfirmDialog = false" />
-        </div>
-        <VCardText class="pa-4">
-          <div class="text-body-2">
-            即将通知 Muvyo 删除已勾选的 <strong>{{ selectedCleanupIds.length }}</strong> 项失效 STRM 文件及对应索引记录（不触碰有效云盘文件）。
-          </div>
-          <div class="d-flex justify-end ga-2 mt-4">
-            <VBtn size="small" variant="text" @click="cleanupConfirmDialog = false">取消</VBtn>
-            <VBtn
-              size="small"
-              color="error"
-              variant="flat"
-              :loading="actionBusy === 'cleanup_execute'"
-              @click="executeSelectedCleanup"
-            >
-              确认清理
             </VBtn>
           </div>
         </VCardText>
@@ -2549,17 +2127,195 @@ onBeforeUnmount(() => {
   padding: 32px 16px;
 }
 
-.mv-health-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
+/* 联动日志高可读性时间线流 */
+.mv-log-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--mp-tab-groove-bg, rgba(var(--v-theme-on-surface), 0.04));
+  border: 1px solid var(--mp-border-subtle, rgba(var(--v-theme-on-surface), 0.08));
 }
 
-.mv-health-row + .mv-health-row {
+.mv-log-filter__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.65);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.mv-log-filter__btn:hover:not(.is-active) {
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.mv-log-filter__btn.is-active {
+  background: rgb(var(--v-theme-surface));
+  border-color: rgba(var(--v-theme-on-surface), 0.08);
+  color: rgb(var(--v-theme-on-surface));
+  font-weight: 600;
+}
+
+.mv-log-filter__cnt {
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mv-log-filter__cnt--warn {
+  background: rgba(var(--v-theme-warning), 0.16);
+  color: rgb(var(--v-theme-warning));
+}
+
+.mv-log-filter__cnt--err {
+  background: rgba(var(--v-theme-error), 0.15);
+  color: rgb(var(--v-theme-error));
+}
+
+.mv-log-stream {
+  display: flex;
+  flex-direction: column;
+}
+
+.mv-log-item {
+  position: relative;
+  padding: 13px 16px 13px 18px;
+  border-left: 3px solid transparent;
+  transition: background-color 0.14s ease;
+}
+
+.mv-log-item + .mv-log-item {
   border-top: 1px solid var(--mp-hairline, rgba(var(--v-theme-on-surface), 0.07));
+}
+
+.mv-log-item:hover {
+  background: rgba(var(--v-theme-on-surface), 0.02);
+}
+
+.mv-log-item--success {
+  border-left-color: rgba(var(--v-theme-success), 0.65);
+}
+
+.mv-log-item--info {
+  border-left-color: rgba(var(--v-theme-info), 0.65);
+}
+
+.mv-log-item--warning {
+  border-left-color: rgba(var(--v-theme-warning), 0.78);
+}
+
+.mv-log-item--error {
+  border-left-color: rgba(var(--v-theme-error), 0.8);
+}
+
+.mv-log-item__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.mv-log-item__cat {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(var(--v-theme-on-surface), 0.72);
+}
+
+.mv-log-item__time {
+  font-size: 12px;
+  color: rgba(var(--v-theme-on-surface), 0.5);
+}
+
+.mv-log-item__copy {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.45);
+  cursor: pointer;
+  opacity: 0.65;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.mv-log-item:hover .mv-log-item__copy {
+  opacity: 1;
+}
+
+.mv-log-item__copy:hover {
+  background: rgba(var(--v-theme-on-surface), 0.07);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.mv-log-item__summary {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.mv-log-item__detail {
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--mp-surface-recessed, rgba(var(--v-theme-on-surface), 0.032));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(var(--v-theme-on-surface), 0.74);
+}
+
+.mv-log-transfer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mv-log-transfer__row,
+.mv-log-kv {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mv-log-tag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(var(--v-theme-on-surface), 0.07);
+  color: rgba(var(--v-theme-on-surface), 0.72);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mv-log-tag--dest {
+  background: rgba(var(--v-theme-primary), 0.12);
+  color: rgb(var(--v-theme-primary));
+}
+
+.mv-log-text {
+  word-break: break-word;
 }
 
 .mv-err-cell {
